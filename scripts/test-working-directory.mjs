@@ -61,6 +61,7 @@ test('원본과 저장 위치가 달라도 선택된 폴더를 실행, 프롬프
   const analysis = {
     intent: 'new',
     executor: 'codex',
+    webSearch: false,
     workingDirectory: 'documents/내 프로젝트',
     summary: request,
     targetTaskNumber: null,

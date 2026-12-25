@@ -2,6 +2,7 @@ import {
   app,
   BrowserWindow,
   globalShortcut,
+  shell,
   type IpcMainEvent,
   type IpcMainInvokeEvent,
 } from 'electron';
@@ -42,7 +43,15 @@ app.whenReady().then(() => {
   });
 
   const { ipc, session } = win.webContents;
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  // 라이브가 종료돼도 로그에 남은 검색 출처는 기본 브라우저에서 열 수 있음
+  const sourceUrls = new Set<string>();
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (sourceUrls.has(url) && /^https?:\/\//i.test(url)) {
+      void shell.openExternal(url).catch(() => console.warn('검색 출처를 열지 못했어요.'));
+    }
+    return { action: 'deny' };
+  });
+  win.webContents.on('did-start-loading', () => sourceUrls.clear());
   win.webContents.on('will-navigate', (event) => event.preventDefault());
   ipc.on('window:minimize', () => win.minimize());
   ipc.on('window:close', () => win.close());
@@ -73,6 +82,10 @@ app.whenReady().then(() => {
       event.senderFrame.url === pageURL
     );
   }
+
+  ipc.on('task:clear-sources', (event) => {
+    if (isAppFrame(event)) sourceUrls.clear();
+  });
 
   // 같은 창에서 동시에 여러 App Server를 띄우지 않음
   let codexCheck: AbortController | undefined;
@@ -194,6 +207,7 @@ app.whenReady().then(() => {
     // Renderer는 실행 명령이나 경로를 전달하지 않음
     const onUpdate = (report: TaskReport) => {
       if (!win.isDestroyed() && isAppFrame(event)) {
+        for (const source of report.sources ?? []) sourceUrls.add(source.url);
         win.webContents.send('task:update', report);
       }
     };

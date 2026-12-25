@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import Header from '~/components/layout/header';
-import DebugPanel from '~/components/layout/debugPanel';
+import DebugPanel, { type LogEntry } from '~/components/layout/debugPanel';
 import TaskDetails from '~/components/layout/taskDetails';
 import type { LogEvent, TaskPreview } from '~/hooks/useLiveSession';
 import { taskLabel } from '~/lib/status/taskLabels';
@@ -9,7 +9,7 @@ import { transcriptReducer } from '~/lib/transcript';
 import VoicePanel from '~/pages/voicePanel';
 import './app.css';
 
-function createEvent(message: string, taskId?: string) {
+function createEvent(message: string, taskId?: string): LogEntry {
   return { time: new Date().toTimeString().slice(0, 8), message, taskId };
 }
 
@@ -21,6 +21,11 @@ function Root() {
   const addEvent = useCallback<LogEvent>((message, task) => {
     const preview = task?.preview;
     if (task?.update) {
+      const { selectedExecutor, status, result, sources } = task.update;
+      const answer =
+        selectedExecutor === 'llm' && status === 'completed' && result
+          ? { result, sources }
+          : undefined;
       // 분석 중 지운 내역은 복원하지 않는다.
       const original = previews.current.get(task.id);
       if (original) {
@@ -29,7 +34,7 @@ function Root() {
         setSelected((current) => (current?.id === task.id ? updated : current));
       }
       setEvents((previous) =>
-        previous.map((event) => (event.taskId === task.id ? { ...event, message } : event)),
+        previous.map((event) => (event.taskId === task.id ? { ...event, message, answer } : event)),
       );
       return;
     }
@@ -48,6 +53,7 @@ function Root() {
   );
 
   function clearEvents() {
+    window.liveSession?.clearSources();
     previews.current.clear();
     setSelected(undefined);
     setEvents([]);

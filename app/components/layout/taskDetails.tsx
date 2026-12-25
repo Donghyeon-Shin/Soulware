@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 import { Bot, FileText, UserRound, X } from 'lucide-react';
 import { Button } from '~/components/ui/button';
+import LlmAnswer from './llmAnswer';
 import type { TaskPreview } from '~/hooks/useLiveSession';
 import { executorLabels, intentLabels } from '~/lib/status/taskLabels';
 
@@ -101,7 +102,12 @@ export default function TaskDetails({ task, onClose }: TaskDetailsProps) {
               {task.status === 'awaitingApproval' && <p>승인창에서 답변을 기다리고 있어요.</p>}
               {task.status === 'cancelled' && <p>작업이 취소됐어요.</p>}
               {task.error && <p className='text-destructive'>{task.error}</p>}
-              {task.result && <p className='whitespace-pre-wrap text-foreground'>{task.result}</p>}
+              {task.result &&
+                (executor === 'llm' ? (
+                  <LlmAnswer result={task.result} sources={task.sources} />
+                ) : (
+                  <p className='whitespace-pre-wrap text-foreground'>{task.result}</p>
+                ))}
               {task.question && <p className='text-primary'>{task.question}</p>}
             </section>
           )}

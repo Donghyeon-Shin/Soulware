@@ -1,5 +1,8 @@
 export type TaskExecutor = 'codex' | 'computerUse' | 'llm';
 
+// offsets는 본문에서 이 출처의 인용 번호가 들어갈 위치다.
+export type WebSource = Readonly<{ title: string; url: string; offsets: readonly number[] }>;
+
 // 작업 관리자가 판단한 발화의 의도, 대상, 추천 도구
 export type TaskAnalysis = Readonly<{
   intent:
@@ -15,6 +18,7 @@ export type TaskAnalysis = Readonly<{
   targetTaskNumber: number | null; // followUp이면 결과를 참조할 완료 작업 번호
   summary: string;
   executor: TaskExecutor | null; // 도구 선택만으로 실행 계획이나 승인이 생기지 않는다.
+  webSearch: boolean;
   workingDirectory: string | null; // 명시된 작업 위치. 실제 경로는 Main에서 확인한다.
   question: string | null;
 }>;
@@ -37,7 +41,13 @@ export type TaskUpdate =
       executor: TaskExecutor;
       instruction: string;
     }
-  | { status: 'completed'; result: string; voiceSummary?: string; codexContext?: CodexContext }
+  | {
+      status: 'completed';
+      result: string;
+      sources?: readonly WebSource[];
+      voiceSummary?: string;
+      codexContext?: CodexContext;
+    }
   | { status: 'failed'; error: string }
   | { status: 'cancelled'; changedBy?: TaskChange };
 
@@ -61,6 +71,7 @@ export type Task = Readonly<{
   executor?: TaskExecutor;
   question?: string;
   result?: string;
+  sources?: readonly WebSource[];
   voiceSummary?: string;
   codexContext?: CodexContext;
   error?: string;
@@ -70,9 +81,18 @@ export type TaskContext = Pick<Task, 'originalRequest' | 'recentConversation'>;
 
 export type TaskReport = Pick<
   Task,
-  'id' | 'number' | 'status' | 'changedBy' | 'analysis' | 'question' | 'result' | 'error'
+  | 'id'
+  | 'number'
+  | 'status'
+  | 'changedBy'
+  | 'analysis'
+  | 'question'
+  | 'result'
+  | 'sources'
+  | 'error'
 > & {
   selectedExecutor?: TaskExecutor;
+  webSearch?: boolean;
   statusAnswer?: string;
   sourceTaskNumber?: number;
   liveResult?: { content: string; fallback?: string };

@@ -40,6 +40,7 @@ const instructions = [
   '파일을 지정하면 그 파일이 있는 폴더를 쓴다. 새로 만들거나 찾아야 할 항목 자체는 workingDirectory에 넣지 말고 탐색할 상위 위치를 쓴다. 위치를 모르는 검색은 null, 대상이 모호해 임의 선택이 필요하면 unknown으로 되묻는다.',
   'computerUse는 현재 화면을 봐야 하는 설명, 위치 안내, 앱이나 브라우저의 GUI 조작에 쓴다. 화면 설명이나 가리키기만 요청했다면 summary에 클릭이나 입력을 추가하지 않는다.',
   'llm은 내 PC나 현재 화면에 접근할 필요가 없는 자료 조사, 웹 검색, 지식 설명, 번역, 글쓰기, 대화에 제공된 글 요약에 쓴다. 웹에서 정보를 찾는 일과 지금 열린 탭을 확인하는 일을 구분한다.',
+  'webSearch는 llm 작업 중 웹 검색을 요청하거나 최신 정보, 자료 조사, 사실 검증, 출처 확인이 필요할 때만 true다. 일반 지식 설명, 번역, 창작, 제공된 내용 요약, 검색 금지 요청과 다른 도구에는 false를 쓴다.',
   '예를 들어 “리만 가설 최신 연구 찾아봐”는 llm, “열려 있는 논문에서 이 표를 설명해 줘”는 computerUse다. 대상이 불분명해 선택하기 어렵다면 unknown으로 하나만 되묻는다.',
 ].join('\n');
 
@@ -67,6 +68,7 @@ const format = {
       'targetTaskNumber',
       'summary',
       'executor',
+      'webSearch',
       'workingDirectory',
       'question',
     ],
@@ -76,6 +78,7 @@ const format = {
       targetTaskNumber: { type: ['integer', 'null'] },
       summary: { type: 'string' },
       executor: { type: ['string', 'null'], enum: [...executors, null] },
+      webSearch: { type: 'boolean' },
       workingDirectory: { type: ['string', 'null'] },
       question: { type: ['string', 'null'] },
     },
@@ -92,6 +95,7 @@ function readAnalysis(text: string, tasks: { status: TaskStatus }[]): TaskAnalys
     return;
   const needsExecutor = ['new', 'correct', 'clarify', 'followUp'].includes(value.intent);
   if (needsExecutor ? !executors.includes(value.executor) : value.executor !== null) return;
+  if (typeof value.webSearch !== 'boolean' || (value.webSearch && value.executor !== 'llm')) return;
   if (
     value.workingDirectory !== null &&
     (value.executor !== 'codex' ||
@@ -139,6 +143,7 @@ function statusQuestion(request: string): TaskAnalysis | undefined {
 
   return {
     intent: 'status',
+    webSearch: false,
     targetTaskNumber: number ? Number(number[1]) : null,
     answerTo: null,
     executor: null,

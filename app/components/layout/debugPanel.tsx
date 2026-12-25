@@ -9,11 +9,14 @@ import {
   UserRound,
 } from 'lucide-react';
 import { Button } from '~/components/ui/button';
+import LlmAnswer, { type Answer } from './llmAnswer';
 import { codexLoginLabels } from '~/lib/status/codex';
 import type { TranscriptLine } from '~/lib/transcript';
 
+export type LogEntry = { time: string; message: string; taskId?: string; answer?: Answer };
+
 type DebugPanelProps = {
-  events: { time: string; message: string; taskId?: string }[];
+  events: LogEntry[];
   onEvent: (message: string) => void;
   onClearEvents: () => void;
   onOpenTask: (id: string) => void;
@@ -154,7 +157,7 @@ export default function DebugPanel({
         data-empty='표시할 이벤트가 없어요.'
         hidden={showChat}
       >
-        {events.map(({ time, message, taskId }, index) => (
+        {events.map(({ time, message, taskId, answer }, index) => (
           <div key={index} className='grid grid-cols-[auto_1fr] gap-2'>
             <span className='font-mono text-xs leading-[1.75] text-muted-foreground'>{time}</span>
             {import.meta.env.DEV && taskId ? (
@@ -170,6 +173,11 @@ export default function DebugPanel({
               </button>
             ) : (
               <span className='wrap-anywhere whitespace-pre-wrap'>{message}</span>
+            )}
+            {answer && (
+              <div className='col-start-2 min-w-0'>
+                <LlmAnswer {...answer} compact />
+              </div>
             )}
           </div>
         ))}

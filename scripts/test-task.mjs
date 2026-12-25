@@ -17,13 +17,17 @@ const plan = { executor: 'codex', instruction: '다운로드 폴더에서 PDF �
 const correction = {
   intent: 'correct',
   executor: 'llm',
+  webSearch: false,
   workingDirectory: null,
   answerTo: null,
   targetTaskNumber: 1,
   summary: '수학의 리만 가설 검색',
   question: null,
 };
-const response = (analysis) => ({ status: 'completed', output_text: JSON.stringify(analysis) });
+const response = (analysis) => ({
+  status: 'completed',
+  output_text: JSON.stringify({ webSearch: false, ...analysis }),
+});
 
 test('한 번의 분석으로 도구를 선택하고 정정이 들어오면 바뀐 요청을 기준으로 다시 고른다', async () => {
   const manager = createTaskManager();
@@ -41,6 +45,7 @@ test('한 번의 분석으로 도구를 선택하고 정정이 들어오면 바�
       answerTo: null,
       targetTaskNumber: index || null,
       executor,
+      webSearch: executor === 'llm',
       workingDirectory: index === 0 ? 'downloads' : null,
       summary: request,
       question: null,
@@ -50,6 +55,7 @@ test('한 번의 분석으로 도구를 선택하고 정정이 들어오면 바�
       const { schema } = body.text.format;
       assert.ok(schema.required.includes('executor'));
       assert.ok(schema.required.includes('workingDirectory'));
+      assert.ok(schema.required.includes('webSearch'));
       assert.deepEqual(schema.properties.executor.enum, ['codex', 'computerUse', 'llm', null]);
       const previous = JSON.parse(body.input).tasks.at(-1);
       if (index) assert.equal(previous.analysis.executor, samples[index - 1][1]);
@@ -58,6 +64,7 @@ test('한 번의 분석으로 도구를 선택하고 정정이 들어오면 바�
     const result = await analyzeTask({ responses: { create } }, manager, task.id, signal);
     assert.equal(result.status, 'analyzed');
     assert.equal(result.analysis.executor, executor);
+    assert.equal(result.analysis.webSearch, executor === 'llm');
     assert.equal(result.executor, undefined);
     assert.equal(result.instruction, undefined);
     assert.equal(taskLabel({ ...result, selectedExecutor: result.analysis.executor }), label);
@@ -72,6 +79,9 @@ test('도구가 누락되거나 의도와 맞지 않는 분석은 기존 작업�
   const invalid = [
     { ...correction, executor: undefined },
     { ...correction, executor: 'shell' },
+    { ...correction, webSearch: 'true' },
+    { ...correction, webSearch: undefined },
+    { ...correction, webSearch: true, executor: 'codex' },
     { ...correction, executor: null },
     { ...correction, intent: 'followUp', executor: null },
     { ...correction, workingDirectory: 'desktop' },
@@ -641,11 +651,69 @@ test('LLM은 검색 없이 Luna를 한 번 호출하고 고민하다가 같은 �
   });
   assert.equal(reports.length, 1);
   assert.equal(reports[0].id, task.id);
-  assert.equal(taskLabel(reports[0]), 'LLM 완료 · ' + answer);
+  assert.equal(taskLabel(reports[0]), 'LLM 완료');
+  assert.equal(reports[0].result, answer);
   assert.equal(manager.get(task.id).result, answer);
   assert.equal(getTaskPose(manager.list()), 'idle');
   t.mock.timers.tick(1000);
   assert.equal(sent.length, 0);
+});
+
+test('검색이 필요한 요청만 웹 도구를 호출하고 같은 위임의 결과와 인용을 로그에 전달한다', async (t) => {
+  const manager = createTaskManager();
+  const signal = new AbortController().signal;
+  const request = '최근 발표된 자료와 출처를 찾아 줘';
+  const task = manager.create('web', request);
+  const create = t.mock.fn(() =>
+    response({
+      ...correction,
+      intent: 'new',
+      targetTaskNumber: null,
+      summary: request,
+      webSearch: true,
+    }),
+  );
+  const analyzed = await analyzeTask({ responses: { create } }, manager, task.id, signal);
+  const url = 'https://example.org/news';
+  const summary = '새 자료가 공개됐어.';
+  const citation = {
+    type: 'url_citation',
+    url,
+    title: '공식 발표',
+    start_index: 0,
+    end_index: summary.length,
+  };
+  const text = summary + '\n\n' + '자세한 내용이야. '.repeat(40);
+  const search = t.mock.fn(async () => ({
+    status: 'completed',
+    output: [
+      { type: 'web_search_call', status: 'completed', action: { type: 'search' } },
+      { type: 'message', content: [{ type: 'output_text', text, annotations: [citation] }] },
+    ],
+  }));
+  const done = Promise.withResolvers();
+  const running = startLlmTask(
+    { responses: { create: search } },
+    manager,
+    analyzed,
+    signal,
+    done.resolve,
+  );
+  assert.equal(taskLabel(llmReport(running)), 'LLM 웹 검색 실행 중');
+  assert.equal(getTaskPose(manager.list()), 'thinking');
+  const report = await done.promise;
+  assert.equal(search.mock.callCount(), 1);
+  const [body] = search.mock.calls[0].arguments;
+  assert.equal(body.tools[0].type, 'web_search');
+  assert.equal(body.tool_choice, 'required');
+  assert.equal(body.max_tool_calls, 3);
+  assert.deepEqual(body.include, ['web_search_call.action.sources']);
+  assert.equal(report.id, task.id);
+  assert.equal(taskLabel(report), 'LLM 웹 검색 완료');
+  assert.equal(report.result, text);
+  assert.deepEqual(report.sources, [{ url, title: '공식 발표', offsets: [summary.length] }]);
+  assert.equal(manager.get(task.id).result, text);
+  assert.equal(getTaskPose(manager.list()), 'idle');
 });
 
 test('LLM은 Codex와 함께 실행해도 타이핑을 유지하고 세션 종료 후 답변은 버린다', async (t) => {
