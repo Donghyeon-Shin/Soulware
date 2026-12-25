@@ -45,16 +45,16 @@ const thread = {
   approvalsReviewer: 'user',
 };
 
-function startTask(t, account = { type: 'chatgpt' }) {
-  const mock = mockServer(t, task);
+function startTask(t, account = { type: 'chatgpt' }, askApproval) {
+  const mock = mockServer(t, { ...task, askApproval });
   const emit = (message) => mock.server.stdout.write(JSON.stringify(message) + '\n');
   emit({ id: 1, result: { userAgent: 'codex' } });
   emit({ id: 2, result: { account } });
   return { ...mock, emit };
 }
 
-function startTurn(t) {
-  const mock = startTask(t);
+function startTurn(t, askApproval) {
+  const mock = startTask(t, undefined, askApproval);
   const { emit } = mock;
   emit({ id: 3, result: thread });
   emit({ id: 4, result: { turn: { id: 'turn-1', status: 'inProgress' } } });
@@ -128,13 +128,130 @@ test('최종 답을 받은 후에도 턴이 실패하면 답을 버린다', asyn
   assert.deepEqual(await result, { status: 'failed' });
 });
 
-test('승인 요청은 허용하지 않고 현재 턴을 중단한다', async (t) => {
+test('승인창이 없는 CLI에서는 허용하지 않고 현재 턴을 중단한다', async (t) => {
   const { result, requests, emit } = startTurn(t);
   emit({ id: 7, method: 'item/commandExecution/requestApproval' });
   assert.deepEqual(await result, { status: 'approvalRequired' });
   assert.deepEqual(requests.slice(5), [
     { id: 5, method: 'turn/interrupt', params: { threadId: 'thread-1', turnId: 'turn-1' } },
   ]);
+});
+
+const approval = {
+  id: 'request-7',
+  method: 'item/commandExecution/requestApproval',
+  params: {
+    threadId: 'thread-1',
+    turnId: 'turn-1',
+    itemId: 'item-1',
+    command: 'Get-ChildItem',
+    cwd: task.cwd,
+    reason: '목록 확인',
+  },
+};
+
+for (const decision of ['accept', 'decline', 'cancel']) {
+  test(`명령 승인 결과를 원래 ID로 한 번만 보낸다 (${decision})`, async (t) => {
+    const ask = t.mock.fn(async () => decision);
+    const { result, requests, emit, complete } = startTurn(t, ask);
+    emit(approval);
+    emit(approval);
+    assert.equal(ask.mock.callCount(), 1);
+    assert.deepEqual(ask.mock.calls[0].arguments[0], {
+      kind: 'command',
+      cwd: task.cwd,
+      details: 'Get-ChildItem',
+      reason: '목록 확인',
+    });
+    assert.equal(requests.length, 5);
+    await Promise.resolve();
+    assert.deepEqual(
+      requests.filter(({ id }) => id === approval.id),
+      [{ id: approval.id, result: { decision } }],
+    );
+    complete('interrupted');
+    assert.equal((await result).status, 'cancelled');
+  });
+}
+
+test('승인 철회 후 도착한 허용은 서버로 보내지 않는다', async (t) => {
+  const { promise, resolve } = Promise.withResolvers();
+  const ask = t.mock.fn(() => promise);
+  const { result, requests, emit, complete } = startTurn(t, ask);
+  emit(approval);
+  emit({
+    method: 'serverRequest/resolved',
+    params: { threadId: 'thread-1', requestId: approval.id },
+  });
+  assert.ok(ask.mock.calls[0].arguments[1].aborted);
+  resolve('accept');
+  await Promise.resolve();
+  assert.equal(requests.length, 5);
+  complete('interrupted');
+  await result;
+});
+
+test('다른 턴의 요청에는 창을 띄우거나 승인하지 않는다', async (t) => {
+  const ask = t.mock.fn(async () => 'accept');
+  const { result, emit } = startTurn(t, ask);
+  emit({ ...approval, params: { ...approval.params, turnId: 'turn-2' } });
+  assert.equal((await result).status, 'failed');
+  assert.equal(ask.mock.callCount(), 0);
+});
+
+test('네트워크 요청은 명령 대신 실제 연결할 주소를 보여 준다', async (t) => {
+  const ask = t.mock.fn(async () => 'decline');
+  const { result, requests, emit, complete } = startTurn(t, ask);
+  const networkApprovalContext = { protocol: 'https', host: 'example.com' };
+  emit({ ...approval, params: { ...approval.params, networkApprovalContext } });
+  await Promise.resolve();
+  const [request] = ask.mock.calls[0].arguments;
+  assert.equal(request.kind, 'network');
+  assert.equal(request.details, 'https://example.com');
+  assert.deepEqual(requests.at(-1), { id: approval.id, result: { decision: 'decline' } });
+  complete('interrupted');
+  await result;
+});
+
+test('명령을 확인할 수 없으면 실행을 중단한다', async (t) => {
+  const ask = t.mock.fn(async () => 'accept');
+  const { result, emit } = startTurn(t, ask);
+  emit({ ...approval, params: { ...approval.params, command: '' } });
+  assert.equal((await result).status, 'approvalRequired');
+  assert.equal(ask.mock.callCount(), 0);
+});
+
+test('파일 변경은 같은 항목의 경로와 변경 내용을 검토한다', async (t) => {
+  const ask = t.mock.fn(async () => 'decline');
+  const { result, requests, emit, complete } = startTurn(t, ask);
+  const params = { threadId: 'thread-1', turnId: 'turn-1', itemId: 'patch' };
+  const changes = [{ path: 'example.txt', kind: { type: 'update' }, diff: '-old\n+new' }];
+  emit({
+    method: 'item/started',
+    params: { ...params, item: { id: 'patch', type: 'fileChange', changes } },
+  });
+  emit({ id: 7, method: 'item/fileChange/requestApproval', params });
+  await Promise.resolve();
+  assert.equal(ask.mock.calls[0].arguments[0].details, '[수정] example.txt\n-old\n+new');
+  assert.deepEqual(requests.at(-1), { id: 7, result: { decision: 'decline' } });
+  complete('interrupted');
+  await result;
+});
+
+test('추가 권한은 검토한 범위만 이번 턴에 허용한다', async (t) => {
+  const ask = t.mock.fn(async () => 'accept');
+  const { result, requests, emit, complete } = startTurn(t, ask);
+  const permissions = { fileSystem: { read: [task.cwd] } };
+  emit({
+    id: 9,
+    method: 'item/permissions/requestApproval',
+    params: { ...approval.params, permissions: { ...permissions, unknown: true } },
+  });
+  await Promise.resolve();
+  assert.equal(ask.mock.calls[0].arguments[0].details, `[읽기] ${task.cwd}`);
+  assert.deepEqual(requests.at(-1), { id: 9, result: { permissions, scope: 'turn' } });
+  complete('interrupted');
+  await result;
 });
 
 test('작업을 취소한 다음 늦게 들어온 완료 이벤트는 무시한다', async (t) => {

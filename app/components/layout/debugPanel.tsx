@@ -1,5 +1,13 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { Activity, Bot, ChevronRight, MessageSquareText, Trash2, UserRound } from 'lucide-react';
+import {
+  Activity,
+  BellRing,
+  Bot,
+  ChevronRight,
+  MessageSquareText,
+  Trash2,
+  UserRound,
+} from 'lucide-react';
 import { Button } from '~/components/ui/button';
 import { codexLoginLabels } from '~/lib/status/codex';
 import type { TranscriptLine } from '~/lib/transcript';
@@ -44,6 +52,7 @@ export default function DebugPanel({
 }: DebugPanelProps) {
   const [showChat, setShowChat] = useState(false);
   const [checkingCodex, setCheckingCodex] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
   const log = useLogScroll(!showChat, events);
   const chat = useLogScroll(showChat, transcript);
 
@@ -59,12 +68,25 @@ export default function DebugPanel({
     }
   }
 
+  async function previewApproval() {
+    setPreviewing(true);
+    try {
+      const decision = await window.codex.previewApproval();
+      const labels = { accept: '허용', decline: '거절', cancel: '취소' };
+      onEvent(`Codex 승인 미리보기 · ${labels[decision]}`);
+    } catch {
+      onEvent('Codex 승인창을 열지 못했어요.');
+    } finally {
+      setPreviewing(false);
+    }
+  }
+
   return (
     <section
       className='grid grid-rows-[49px_1fr] border-t border-border bg-card px-6.5 text-card-foreground'
       aria-label='Debug Panel'
     >
-      <nav className='flex items-center gap-6 border-b border-border'>
+      <nav className='flex items-center gap-3 border-b border-border min-[480px]:gap-5'>
         <button
           id='events'
           className='history-tab'
@@ -82,6 +104,21 @@ export default function DebugPanel({
           <MessageSquareText /> 대화 기록
         </button>
         <div className='ml-auto flex items-center gap-2'>
+          {import.meta.env.DEV && !showChat && (
+            <Button
+              id='preview-approval'
+              variant='outline'
+              size='sm'
+              className='h-7 gap-1 px-2 text-xs has-[>svg]:px-2'
+              title='Codex 승인창과 알림음 미리보기'
+              aria-label='Codex 승인 테스트'
+              disabled={previewing || !window.codex}
+              onClick={previewApproval}
+            >
+              <BellRing className='size-3.5' />
+              <span className='hidden min-[490px]:inline'>승인 테스트</span>
+            </Button>
+          )}
           {!showChat && (
             <Button
               id='check-codex'

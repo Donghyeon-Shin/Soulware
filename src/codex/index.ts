@@ -3,6 +3,13 @@ import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { CodexLoginStatus } from '../../app/lib/status/codex';
+import {
+  approvalResult,
+  askInWindow,
+  readApproval,
+  type ApprovalItem,
+  type AskForApproval,
+} from './approval.ts';
 
 // 기존 Codex 로그인에 필요한 환경만 전달. 앱의 OpenAI API 키는 제외
 function codexEnv() {
@@ -54,7 +61,7 @@ function findWindowsCodex(root: string, signal: AbortSignal): Promise<string | u
   });
 }
 
-type CodexTask = Readonly<{ cwd: string; instruction: string }>;
+type CodexTask = Readonly<{ cwd: string; instruction: string; askApproval?: AskForApproval }>;
 type TurnResult =
   | { status: 'completed'; text: string; commandSucceeded: boolean }
   | { status: 'cancelled' | 'approvalRequired' };
@@ -69,7 +76,7 @@ export async function checkCodexLogin(
   return typeof result === 'string' ? result : 'failed';
 }
 
-// 읽기 전용 작업 한 건을 실행하고, 턴이 끝난 뒤에만 최종 답을 반환한다.
+// 읽기 전용으로 시작하고, 추가 권한은 사용자가 검토한 범위만 허용한다.
 export async function runCodexTask(version: string, task: CodexTask, signal: AbortSignal) {
   if (!isAbsolute(task.cwd) || !task.instruction.trim()) return { status: 'failed' } as const;
   const result = await requestCodex(version, signal, task);
@@ -117,14 +124,23 @@ function runAppServer(
     let turnId: string | undefined;
     let answer = '';
     let commandSucceeded = false;
+    const askApproval = task?.askApproval ?? (process.versions.electron ? askInWindow : undefined);
+    const items = new Map<string, ApprovalItem>();
+    let pending: { id: number | string; itemId: string; controller: AbortController } | undefined;
     let killTimer: NodeJS.Timeout | undefined;
     let timeout = setTimeout(() => finish('timeout'), 10_000);
     const abort = () => finish({ status: 'cancelled' });
+
+    function closeApproval() {
+      pending?.controller.abort();
+      pending = undefined;
+    }
 
     // thread 결과
     function finish(result: ServerResult) {
       if (outcome) return;
       outcome = result;
+      closeApproval();
       clearTimeout(timeout);
       if (turnId && !server.stdin.destroyed) {
         send({ id: 5, method: 'turn/interrupt', params: { threadId, turnId } });
@@ -135,6 +151,7 @@ function runAppServer(
     }
 
     server.once('close', () => {
+      closeApproval();
       clearTimeout(timeout);
       clearTimeout(killTimer);
       signal.removeEventListener('abort', abort);
@@ -153,16 +170,56 @@ function runAppServer(
 
     function handleMessage(line: string) {
       const { id, method, params, result, error } = JSON.parse(line);
-      // 서버가 보낸 승인 요청은 UI가 연결될 때까지 실행을 중단
+      // 응답 ID는 Main에서만 관리한다. 취소되거나 회수된 요청에는 답하지 않는다.
       if (method && id != null) {
-        const approval = method.endsWith('/requestApproval');
-        return finish(task && approval ? { status: 'approvalRequired' } : 'failed');
+        if (!task || !method.endsWith('/requestApproval')) return finish('failed');
+        if (!askApproval) return finish({ status: 'approvalRequired' });
+        if (
+          !turnId ||
+          params?.threadId !== threadId ||
+          params.turnId !== turnId ||
+          typeof params.itemId !== 'string' ||
+          !params.itemId ||
+          (typeof id !== 'string' && typeof id !== 'number')
+        ) {
+          return finish('failed');
+        }
+        if (pending?.id === id) return;
+        if (pending) return finish({ status: 'approvalRequired' });
+        const request = readApproval(method, params, items.get(params.itemId));
+        if (!request) return finish({ status: 'approvalRequired' });
+        if (request.kind === 'files') request.cwd = task.cwd;
+
+        const controller = new AbortController();
+        pending = { id, itemId: params.itemId, controller };
+        askApproval(request, controller.signal)
+          .then((decision) => {
+            if (outcome || pending?.controller !== controller) return;
+            pending = undefined;
+            send({ id, result: approvalResult(request.kind, params, decision) });
+            if (decision === 'cancel') finish({ status: 'cancelled' });
+          })
+          .catch(() => {
+            if (!controller.signal.aborted) finish('failed');
+          });
+        return;
       }
       // 작업 알림은 현재 스레드와 턴에 속한 것만 반영
       if (method) {
         if (!turnId || params?.threadId !== threadId) return;
+        if (method === 'serverRequest/resolved' && pending && params.requestId === pending.id) {
+          closeApproval();
+        }
+        if (method === 'item/started' && params.turnId === turnId) {
+          const { item } = params;
+          if (item.type === 'commandExecution' || item.type === 'fileChange') {
+            items.set(item.id, item);
+          }
+        }
         if (method === 'item/completed' && params.turnId === turnId) {
           const { item } = params;
+          items.delete(item.id);
+          if (pending && item.id === pending.itemId) closeApproval();
           if (
             item.type === 'commandExecution' &&
             item.status === 'completed' &&

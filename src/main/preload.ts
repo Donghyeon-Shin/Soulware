@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { CodexLoginStatus } from '../../app/lib/status/codex';
+import type { ApprovalDecision, CodexLoginStatus } from '../../app/lib/status/codex';
 import type { Expression } from '../../app/lib/status/expression';
 import type { Mouth } from '../../app/lib/vrm/lipSync';
 import type { Task, TaskContext, TaskReport } from '../task/types';
@@ -36,6 +36,7 @@ const liveSession = {
 
 const codex = {
   checkLogin: (): Promise<CodexLoginStatus> => ipcRenderer.invoke('codex:check-login'),
+  previewApproval: (): Promise<ApprovalDecision> => ipcRenderer.invoke('codex:preview-approval'),
 };
 
 contextBridge.exposeInMainWorld('codex', codex);

@@ -9,3 +9,20 @@ export const codexLoginLabels = {
 };
 
 export type CodexLoginStatus = keyof typeof codexLoginLabels;
+
+export type CodexApproval = {
+  kind: 'command' | 'files' | 'network' | 'permissions';
+  details: string;
+  cwd?: string;
+  reason?: string;
+  preview?: boolean;
+};
+
+export type ApprovalDecision = 'accept' | 'decline' | 'cancel';
+
+export const approvalTitles = {
+  command: '이 명령을 실행할까요?',
+  files: '파일 변경을 허용할까요?',
+  network: '이 주소에 연결할까요?',
+  permissions: '이번 작업에 권한을 허용할까요?',
+};

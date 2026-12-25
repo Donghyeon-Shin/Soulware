@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { defaultExpression, isExpression } from '../../app/lib/status/expression';
 import { isTaskContext } from '../../app/lib/transcript';
 import { checkCodexLogin } from '../codex';
+import { askInWindow } from '../codex/approval';
 import { createTaskManager } from '../task';
 import { analyzeTask } from '../task/analyze';
 import { createVrmWindow } from '../vrm';
@@ -82,6 +83,32 @@ app.whenReady().then(() => {
   win.webContents.on('did-start-loading', () => codexCheck?.abort());
   win.webContents.on('render-process-gone', () => codexCheck?.abort());
   win.once('closed', () => codexCheck?.abort());
+
+  // 개발용 미리보기에는 고정된 예시만 표시한다. 서버에 명령을 보내지 않는다.
+  if (!app.isPackaged && devURL) {
+    let preview: AbortController | undefined;
+    ipc.handle('codex:preview-approval', async (event) => {
+      if (!isAppFrame(event) || preview) return 'cancel';
+      preview = new AbortController();
+      try {
+        return await askInWindow(
+          {
+            preview: true,
+            kind: 'command',
+            reason: '다운로드 폴더에 PDF 파일이 몇 개 있는지 확인하려고 해요.',
+            cwd: 'C:\\Users\\Demo\\Downloads',
+            details: '(Get-ChildItem -File -Filter *.pdf).Count',
+          },
+          preview.signal,
+        );
+      } finally {
+        preview = undefined;
+      }
+    });
+    win.webContents.on('did-start-loading', () => preview?.abort());
+    win.webContents.on('render-process-gone', () => preview?.abort());
+    win.once('closed', () => preview?.abort());
+  }
 
   let pendingSession: AbortController | undefined;
   let taskManager: ReturnType<typeof createTaskManager> | undefined;
