@@ -1,0 +1,17 @@
+{
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/three": "^0.188.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  },
+  "dependencies": {
+    "@pixiv/three-vrm": "^3.7.0",
+    "koffi": "^3.5.1",
+    "openai": "^7.82.1",
+    "three": "^0.188.0"
+  }
+}
