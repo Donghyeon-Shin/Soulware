@@ -86,8 +86,11 @@ export function createFaceUpdater(vrm: VRM) {
   const durationMs = demoSpeech[demoSpeech.length - 1].untilMs;
   let speakingMs = 0;
 
-  return (preview: FacePreview, elapsedMs: number, delta: number) => {
+  return (preview: FacePreview, elapsedMs: number, delta: number, thinkingProgress = 0) => {
     const blink = blinkAt(elapsedMs);
+    // 고민할 때 화남을 70% 섞는다. 기쁨 표정은 감은 눈을 유지한다.
+    const frown =
+      preview.expression === 'happy' ? 0 : 0.7 * MathUtils.smoothstep(thinkingProgress, 0, 0.75);
     const vowel = preview.speaking
       ? demoSpeech.find((step) => speakingMs < step.untilMs)?.vowel
       : undefined;
@@ -101,10 +104,11 @@ export function createFaceUpdater(vrm: VRM) {
     for (const { name } of faceOptions) {
       if (name === 'neutral') continue;
       const selected = preview.expression === name;
-      weights[name] = MathUtils.damp(weights[name], selected ? 1 : 0, 14, delta);
+      const target = MathUtils.lerp(selected ? 1 : 0, name === 'angry' ? 1 : 0, frown);
+      weights[name] = MathUtils.damp(weights[name], target, 14, delta);
       // 기쁨은 이미 눈을 감은 표정이므로 눈깜빡임 제외
       manager.setValue(name, weights[name] * (name === 'happy' ? 1 : 1 - blink));
-      moveMouth(name + 'Mouth', selected && !preview.speaking ? 1 : 0);
+      moveMouth(name + 'Mouth', preview.speaking ? 0 : target);
     }
     manager.setValue('blink', blink * (1 - weights.happy));
     for (const shape of manager.mouthExpressionNames) {

@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { VRMLoaderPlugin, VRMUtils, type VRM } from '@pixiv/three-vrm';
-import { AudioLines, Square } from 'lucide-react';
+import { AudioLines, MessageCircleQuestionMark, Square } from 'lucide-react';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { Button } from '~/components/ui/button';
@@ -11,6 +11,7 @@ import {
   separateMouthShapes,
   type FacePreview,
 } from '~/lib/vrmFace';
+import { applyThinkingPose } from '~/lib/vrmThinking';
 import '../app.css';
 
 // 들숨 1.8초, 날숨 2.6초. 숨을 내쉬면 기본 자세로
@@ -21,8 +22,8 @@ function breathAt(elapsedMs: number) {
     : 1 - THREE.MathUtils.smoothstep(time, 1800, 4400);
 }
 
-// 기본 자세
-function applyIdlePose(vrm: VRM, headTurn: THREE.Vector2, elapsedMs = 0) {
+// 기본 자세에 호흡과 고민 동작을 더한다.
+function applyPose(vrm: VRM, headTurn: THREE.Vector2, elapsedMs = 0, thinkingProgress = 0) {
   const bones = vrm.humanoid.normalizedHumanBones;
   const breath = breathAt(elapsedMs);
   const lift = 2 * breath;
@@ -48,6 +49,7 @@ function applyIdlePose(vrm: VRM, headTurn: THREE.Vector2, elapsedMs = 0) {
   bones.rightLowerArm.node.rotation.y = elbow;
   bones.leftHand.node.rotation.z = wrist;
   bones.rightHand.node.rotation.z = -wrist;
+  applyThinkingPose(vrm, thinkingProgress);
   vrm.humanoid.update();
 }
 
@@ -56,8 +58,8 @@ function VrmViewer() {
   const [message, setMessage] = useState('모델을 불러오고 있어요.');
   // 표정 상태
   const [preview, setPreview] = useState<FacePreview>({ expression: 'neutral', speaking: false });
-  // 표정 상태 읽기
-  const readPreview = useEffectEvent(() => preview);
+  const [thinking, setThinking] = useState(false);
+  const readPreview = useEffectEvent(() => ({ face: preview, thinking }));
 
   useEffect(() => {
     const surface = canvas.current!;
@@ -99,7 +101,7 @@ function VrmViewer() {
       const target = new THREE.Vector2();
       const eyes = new THREE.Vector2();
       const headTurn = new THREE.Vector2();
-      applyIdlePose(vrm, headTurn);
+      applyPose(vrm, headTurn);
 
       // 정면을 볼 때의 눈높이를 기준으로 커서 방향을 계산
       const eyeY = vrm.humanoid.getRawBoneNode('leftEye')?.getWorldPosition(new THREE.Vector3()).y;
@@ -140,6 +142,7 @@ function VrmViewer() {
       const updateFace = createFaceUpdater(vrm);
       const start = performance.now();
       let lastFrame = start;
+      let thinkingProgress = 0;
       function animate(now: number) {
         frame = requestAnimationFrame(animate);
         if (now - lastFrame < 1000 / 30) return;
@@ -147,18 +150,24 @@ function VrmViewer() {
         lastFrame = now;
         const elapsed = now - start;
 
+        // 고민할 때만 커서 대신 왼쪽 위를 본다. 중간에 취소해도 현재 자세에서 돌아온다.
+        const state = readPreview();
+        const step = state.thinking ? delta / 0.85 : -delta / 0.7;
+        thinkingProgress = THREE.MathUtils.clamp(thinkingProgress + step, 0, 1);
+        if (state.thinking) target.set(-0.45, -0.65);
+        else updateGazeTarget();
+
         // 눈이 먼저 움직이고 고개는 천천히 따라온다.
-        updateGazeTarget();
         eyes.lerp(target, 1 - Math.exp(-18 * delta));
         headTurn.lerp(target, 1 - Math.exp(-5 * delta));
-        applyIdlePose(vrm, headTurn, elapsed);
+        applyPose(vrm, headTurn, elapsed, thinkingProgress);
         if (vrm.lookAt) {
           // model은 시선 입력 90도를 실제 눈 회전 10도로 변환
           vrm.lookAt.yaw = eyes.x * 80;
           vrm.lookAt.pitch = eyes.y * 55;
           vrm.lookAt.update(delta);
         }
-        updateFace?.(readPreview(), elapsed, delta);
+        updateFace?.(state.face, elapsed, delta, thinkingProgress);
         render();
       }
 
@@ -211,6 +220,16 @@ function VrmViewer() {
               </Button>
             ))}
           </div>
+          <Button
+            size='sm'
+            variant='secondary'
+            aria-pressed={thinking}
+            onClick={() => setThinking(!thinking)}
+            className='rounded-xl px-3 aria-pressed:bg-primary/20 aria-pressed:text-primary'
+          >
+            <MessageCircleQuestionMark />
+            고민하기
+          </Button>
           <Button
             size='sm'
             aria-pressed={preview.speaking}
