@@ -1,5 +1,6 @@
 import { app, BrowserWindow, ipcMain } from 'electron';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { openai } from './openai';
 
 // Electron 애플리케이션 초기화
@@ -27,8 +28,36 @@ app.whenReady().then(() => {
   ipcMain.on('window:close', () => win.close());
 
   const devURL = process.env.ELECTRON_RENDERER_URL;
-  if (!app.isPackaged && devURL) win.loadURL(devURL);
-  else win.loadFile(join(__dirname, '../renderer/index.html'));
+  const pageURL =
+    !app.isPackaged && devURL
+      ? new URL(devURL).href
+      : pathToFileURL(join(__dirname, '../renderer/index.html')).href;
+
+  // 현재 앱의 메인 화면에서 요청한 마이크만 허용한다.
+  const { session } = win.webContents;
+  // 음성 권한 요청 확인
+  session.setPermissionCheckHandler(
+    (sender, permission, _origin, details) =>
+      sender === win.webContents &&
+      details.isMainFrame &&
+      details.requestingUrl === pageURL && // 마이크 권한을 요청한 페이지가 Soulware 앱 내부인지 확인
+      permission === 'media' &&
+      details.mediaType === 'audio',
+  );
+  // 음성 권한 요청의 승인 여부 확인
+  session.setPermissionRequestHandler((sender, permission, allow, details) => {
+    allow(
+      sender === win.webContents &&
+        details.isMainFrame &&
+        details.requestingUrl === pageURL &&
+        permission === 'media' &&
+        'mediaTypes' in details &&
+        details.mediaTypes?.length === 1 &&
+        details.mediaTypes[0] === 'audio',
+    );
+  });
+
+  win.loadURL(pageURL);
 });
 
 app.on('window-all-closed', () => app.quit());

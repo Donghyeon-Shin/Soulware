@@ -2,10 +2,26 @@ import { useState } from 'react';
 import { Mic, Square } from 'lucide-react';
 import { Button } from '~/components/ui/button';
 import Orb from '~/components/ui/orb';
+import { useMicrophone } from '~/hooks/useMicrophone';
 
 export default function VoicePanel() {
   const [mode, setMode] = useState<'데모' | '라이브'>('데모');
-  const [running, setRunning] = useState(false);
+  const [demoRunning, setDemoRunning] = useState(false);
+  const mic = useMicrophone();
+  const live = mode === '라이브';
+  const running = live ? Boolean(mic.stream) : demoRunning;
+  const busy = running || mic.pending;
+
+  let state = running ? '듣고 있어요' : '대화 대기 중';
+  let action = running ? '대화 종료' : '데모 시작';
+  let detail = '화면 미리보기 · 마이크와 API를 사용하지 않아요.';
+
+  // 마이크 상태 업데이트
+  if (live) {
+    state = mic.pending ? '마이크 연결 중' : running ? '마이크 켜짐' : '마이크 대기 중';
+    action = mic.pending ? '취소' : running ? '마이크 끄기' : '라이브 시작';
+    detail = mic.error || '마이크 입력 활성화.';
+  }
 
   return (
     <main className='grid min-h-0 grid-rows-[34px_1fr_54px] px-6.5 pt-5 pb-6 [@media(max-height:670px)]:pt-3 [@media(max-height:670px)]:pb-4'>
@@ -18,7 +34,7 @@ export default function VoicePanel() {
           <button
             id='demo'
             className='mode-button'
-            disabled={running}
+            disabled={busy}
             aria-pressed={mode === '데모'}
             onClick={() => setMode('데모')}
           >
@@ -27,7 +43,7 @@ export default function VoicePanel() {
           <button
             id='live'
             className='mode-button'
-            disabled={running}
+            disabled={busy}
             aria-pressed={mode === '라이브'}
             onClick={() => setMode('라이브')}
           >
@@ -50,23 +66,23 @@ export default function VoicePanel() {
         <Orb />
         <div className='flex flex-col items-center gap-2'>
           <h1 id='state' className='text-2xl font-extrabold tracking-[-1.3px]' aria-live='polite'>
-            {running ? '듣고 있어요' : '대화 대기 중'}
+            {state}
           </h1>
           <p id='detail' className='text-sm tracking-[-0.35px] break-keep text-muted-foreground'>
-            화면 미리보기 · 마이크와 API를 사용하지 않아요.
+            {detail}
           </p>
         </div>
       </section>
 
       <Button
         id='toggle'
-        variant={running ? 'destructive' : 'default'}
+        variant={busy ? 'destructive' : 'default'}
         aria-pressed={running}
-        onClick={() => setRunning(!running)}
+        onClick={live ? mic.toggle : () => setDemoRunning(!demoRunning)}
         className='h-full w-full max-w-115 justify-self-center gap-2.5 rounded-xl text-base font-bold active:scale-99'
       >
-        {running ? <Square className='size-5 fill-current' /> : <Mic className='size-5' />}
-        <span id='action'>{running ? '대화 종료' : `${mode} 시작`}</span>
+        {busy ? <Square className='size-5 fill-current' /> : <Mic className='size-5' />}
+        <span id='action'>{action}</span>
       </Button>
     </main>
   );
