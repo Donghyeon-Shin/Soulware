@@ -1,7 +1,19 @@
-import { app, BrowserWindow, ipcMain } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  globalShortcut,
+  ipcMain,
+  type IpcMainEvent,
+  type IpcMainInvokeEvent,
+} from 'electron';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { createLiveSession, openai } from './openai';
 
+// Electron 애플리케이션 초기화
 app.whenReady().then(() => {
+  console.info(openai ? '[OpenAI] 클라이언트 초기화 완료' : '[OpenAI] OPENAI_API_KEY 미설정');
+
   const win = new BrowserWindow({
     width: 510,
     height: 734,
@@ -22,9 +34,84 @@ app.whenReady().then(() => {
   ipcMain.on('window:minimize', () => win.minimize());
   ipcMain.on('window:close', () => win.close());
 
+  // 버튼 조작 Command (Ctrl + Alt + Backspace)
+  const voiceShortcut = 'Ctrl+Alt+Backspace';
+  const registered = globalShortcut.register(voiceShortcut, () => {
+    win.webContents.send('voice:toggle');
+  });
+  if (registered) {
+    win.once('closed', () => globalShortcut.unregister(voiceShortcut));
+  } else {
+    console.warn(
+      `[단축키] ${voiceShortcut} 등록에 실패했어요. 다른 앱에서 사용 중인지 확인해 주세요.`,
+    );
+  }
+
   const devURL = process.env.ELECTRON_RENDERER_URL;
-  if (!app.isPackaged && devURL) win.loadURL(devURL);
-  else win.loadFile(join(__dirname, '../renderer/index.html'));
+  const pageURL =
+    !app.isPackaged && devURL
+      ? new URL(devURL).href
+      : pathToFileURL(join(__dirname, '../renderer/index.html')).href;
+
+  function isAppFrame(event: IpcMainEvent | IpcMainInvokeEvent) {
+    return (
+      event.sender === win.webContents &&
+      event.senderFrame === win.webContents.mainFrame &&
+      event.senderFrame.url === pageURL
+    );
+  }
+
+  let pendingSession: AbortController | undefined;
+  ipcMain.handle('live:connect', async (event, sdp: unknown) => {
+    if (
+      !isAppFrame(event) ||
+      typeof sdp !== 'string' ||
+      !sdp.startsWith('v=0') ||
+      sdp.length > 65_536
+    ) {
+      return { error: '잘못된 음성 연결 요청이에요.' };
+    }
+    if (pendingSession) return { error: '이미 연결 중이에요.' };
+
+    pendingSession = new AbortController();
+    try {
+      return await createLiveSession(sdp, pendingSession.signal);
+    } finally {
+      pendingSession = undefined;
+    }
+  });
+
+  ipcMain.on('live:cancel', (event) => {
+    if (isAppFrame(event)) pendingSession?.abort();
+  });
+  win.webContents.on('did-start-loading', () => pendingSession?.abort());
+  win.on('closed', () => pendingSession?.abort());
+
+  // 현재 앱의 메인 화면에서 요청한 마이크만 허용한다.
+  const { session } = win.webContents;
+  // 음성 권한 요청 확인
+  session.setPermissionCheckHandler(
+    (sender, permission, _origin, details) =>
+      sender === win.webContents &&
+      details.isMainFrame &&
+      details.requestingUrl === pageURL && // 마이크 권한을 요청한 페이지가 Soulware 앱 내부인지 확인
+      permission === 'media' &&
+      details.mediaType === 'audio',
+  );
+  // 음성 권한 요청의 승인 여부 확인
+  session.setPermissionRequestHandler((sender, permission, allow, details) => {
+    allow(
+      sender === win.webContents &&
+        details.isMainFrame &&
+        details.requestingUrl === pageURL &&
+        permission === 'media' &&
+        'mediaTypes' in details &&
+        details.mediaTypes?.length === 1 &&
+        details.mediaTypes[0] === 'audio',
+    );
+  });
+
+  win.loadURL(pageURL);
 });
 
 app.on('window-all-closed', () => app.quit());
