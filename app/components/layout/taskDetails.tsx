@@ -2,20 +2,11 @@ import { useLayoutEffect, useRef } from 'react';
 import { Bot, FileText, UserRound, X } from 'lucide-react';
 import { Button } from '~/components/ui/button';
 import type { TaskPreview } from '~/hooks/useLiveSession';
+import { executorLabels, intentLabels } from '~/lib/status/taskLabels';
 
 type TaskDetailsProps = {
   task: TaskPreview;
   onClose: () => void;
-};
-
-const intentLabels = {
-  new: '새 작업',
-  correct: '요청 정정',
-  clarify: '정보 보충',
-  cancel: '취소 요청',
-  status: '진행 확인',
-  capability: '가능 여부 확인',
-  unknown: '추가 확인 필요',
 };
 
 export default function TaskDetails({ task, onClose }: TaskDetailsProps) {
@@ -61,12 +52,17 @@ export default function TaskDetails({ task, onClose }: TaskDetailsProps) {
             </p>
           </section>
           <section className='space-y-2 wrap-anywhere'>
-            <h3 className='flex items-center gap-2 font-semibold text-foreground'>
+            <h3 className='flex flex-wrap items-center gap-2 font-semibold text-foreground'>
               GPT 분석
               {analysis && (
                 <span className='rounded-md bg-primary/10 px-2 py-0.5 text-xs text-primary'>
                   {intentLabels[analysis.intent]}
                   {analysis.targetTaskNumber && ` · 위임 #${analysis.targetTaskNumber}`}
+                </span>
+              )}
+              {task.selectedExecutor && (
+                <span className='rounded-md bg-secondary px-2 py-0.5 text-xs'>
+                  {executorLabels[task.selectedExecutor]} 선택
                 </span>
               )}
             </h3>

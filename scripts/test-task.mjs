@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createLiveTaskFeedback } from '../app/lib/liveTaskFeedback.ts';
+import { taskLabel } from '../app/lib/status/taskLabels.ts';
 import { getTaskContext, isTaskContext } from '../app/lib/transcript.ts';
 import { analyzeTask } from '../src/task/analyze.ts';
 import { createTaskManager } from '../src/task/index.ts';
@@ -10,12 +11,74 @@ const plan = { executor: 'codex', instruction: '다운로드 폴더에서 PDF �
 // 실제 결제 없이 Responses API 호출 인자와 처리 결과를 확인한다.
 const correction = {
   intent: 'correct',
+  executor: 'llm',
   answerTo: null,
   targetTaskNumber: 1,
   summary: '수학의 리만 가설 검색',
   question: null,
 };
 const response = (analysis) => ({ status: 'completed', output_text: JSON.stringify(analysis) });
+
+test('한 번의 분석으로 도구를 선택하고 정정이 들어오면 바뀐 요청을 기준으로 다시 고른다', async () => {
+  const manager = createTaskManager();
+  const signal = new AbortController().signal;
+  const samples = [
+    ['다운로드 폴더의 문서 요약해 줘', 'codex', 'Codex 선택'],
+    ['아니 지금 열려 있는 탭의 표를 설명해 줘', 'computerUse', '정정 반영 · Computer Use 선택'],
+    ['그게 아니라 최신 연구를 찾아서 정리해 줘', 'llm', '정정 반영 · LLM 선택'],
+  ];
+  let calls = 0;
+  for (const [index, [request, executor, label]] of samples.entries()) {
+    const task = manager.create(String(index), request);
+    const analysis = {
+      intent: index === 0 ? 'new' : 'correct',
+      answerTo: null,
+      targetTaskNumber: index || null,
+      executor,
+      summary: request,
+      question: null,
+    };
+    const create = (body) => {
+      calls++;
+      const { schema } = body.text.format;
+      assert.ok(schema.required.includes('executor'));
+      assert.deepEqual(schema.properties.executor.enum, ['codex', 'computerUse', 'llm', null]);
+      const previous = JSON.parse(body.input).tasks.at(-1);
+      if (index) assert.equal(previous.analysis.executor, samples[index - 1][1]);
+      return response(analysis);
+    };
+    const result = await analyzeTask({ responses: { create } }, manager, task.id, signal);
+    assert.equal(result.status, 'analyzed');
+    assert.equal(result.analysis.executor, executor);
+    assert.equal(result.executor, undefined);
+    assert.equal(result.instruction, undefined);
+    assert.equal(taskLabel({ ...result, selectedExecutor: result.analysis.executor }), label);
+    if (index) assert.equal(manager.list()[index - 1].status, 'cancelled');
+  }
+  assert.equal(calls, samples.length);
+});
+
+test('도구가 누락되거나 의도와 맞지 않는 분석은 기존 작업을 바꾸지 않는다', async () => {
+  const manager = createTaskManager();
+  const first = decide(manager, '파일 검색', 'new', null);
+  const invalid = [
+    { ...correction, executor: undefined },
+    { ...correction, executor: 'shell' },
+    { ...correction, executor: null },
+    { ...correction, intent: 'cancel' },
+    { ...correction, intent: 'status' },
+    { ...correction, intent: 'capability' },
+    { ...correction, intent: 'unknown', question: '어떤 파일이야?' },
+  ];
+  for (const [index, analysis] of invalid.entries()) {
+    const task = manager.create(String(index), '후속 요청');
+    const client = { responses: { create: () => response(analysis) } };
+    const result = await analyzeTask(client, manager, task.id, new AbortController().signal);
+    assert.equal(result.status, 'failed');
+    assert.equal(result.analysis, undefined);
+    assert.equal(manager.get(first.id), first);
+  }
+});
 
 test('앞 작업이 분석 중이어도 새 정정을 처리하고, 동일한 작업은 한 번만 호출한다', async () => {
   const manager = createTaskManager();
@@ -64,6 +127,7 @@ test('앞 작업이 분석 중이어도 새 정정을 처리하고, 동일한 �
     response({
       ...correction,
       intent: 'unknown',
+      executor: null,
       targetTaskNumber: null,
       question: '수학 이야기야?',
     }),
@@ -80,6 +144,7 @@ function decide(manager, request, intent, targetTaskNumber, question = null, ans
     intent,
     answerTo,
     targetTaskNumber,
+    executor: ['new', 'correct', 'clarify'].includes(intent) ? 'codex' : null,
     summary: request,
     question,
   });
@@ -264,6 +329,7 @@ test('짧은 답을 원래 요청 및 확인 질문과 함께 분석하고 실�
     assert.equal(input.originalRequest, '응');
     return response({
       intent: 'clarify',
+      executor: 'codex',
       answerTo: 1,
       targetTaskNumber: 1,
       summary: plan.instruction,
@@ -279,6 +345,7 @@ test('짧은 답을 원래 요청 및 확인 질문과 함께 분석하고 실�
   );
   assert.equal(result.status, 'analyzed');
   assert.equal(result.analysis.summary, plan.instruction);
+  assert.equal(result.analysis.executor, 'codex');
   assert.equal(result.executor, undefined);
   assert.deepEqual(manager.get(first.id).changedBy, { number: 2, intent: 'clarify' });
 });

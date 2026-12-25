@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { Expression } from '../../app/lib/vrm/expression';
+import type { Expression } from '../../app/lib/status/expression';
 import type { Mouth } from '../../app/lib/vrm/lipSync';
 import type { Task, TaskContext, TaskReport } from '../task/types';
 import type { LiveAnswer } from './openai';

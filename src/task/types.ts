@@ -1,11 +1,12 @@
 export type TaskExecutor = 'codex' | 'computerUse' | 'llm';
 
-// GPT가 판단한 발화의 의도와 대상
+// GPT가 판단한 발화의 의도, 대상, 추천 도구
 export type TaskAnalysis = Readonly<{
   intent: 'new' | 'correct' | 'clarify' | 'cancel' | 'status' | 'capability' | 'unknown';
   answerTo: number | null; // 답변한 확인 질문의 위임 번호
   targetTaskNumber: number | null;
   summary: string;
+  executor: TaskExecutor | null; // 도구 선택만으로 실행 계획이나 승인이 생기지 않는다.
   question: string | null;
 }>;
 
@@ -47,4 +48,4 @@ export type TaskContext = Pick<Task, 'originalRequest' | 'recentConversation'>;
 export type TaskReport = Pick<
   Task,
   'id' | 'number' | 'status' | 'changedBy' | 'analysis' | 'question' | 'result' | 'error'
->;
+> & { selectedExecutor?: TaskExecutor };

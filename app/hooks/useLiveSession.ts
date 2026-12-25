@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { playResponse } from '~/lib/livePlayback';
 import { createLiveTaskFeedback } from '~/lib/liveTaskFeedback';
+import { createExpressionTracker, defaultExpression } from '~/lib/status/expression';
+import { taskLabel } from '~/lib/status/taskLabels';
+import type { LiveStatus } from '~/lib/status/voice';
 import { getTaskContext, type TranscriptLine } from '~/lib/transcript';
-import { createExpressionTracker } from '~/lib/vrm/expression';
 import type { TaskContext, TaskReport } from '../../src/task/types';
 
 export type TaskPreview = TaskContext &
@@ -15,24 +17,6 @@ export type LogEvent = (
   task?: { id: string; preview?: TaskPreview; update?: TaskReport },
 ) => void;
 
-type Status = 'connecting' | 'connected' | 'closing';
-
-// Task label 표시
-function taskLabel({ status, changedBy, analysis }: TaskReport) {
-  if (changedBy) {
-    const action = changedBy.intent === 'cancel' ? '취소됨' : '대체됨';
-    return `${action} · 위임 #${changedBy.number}`;
-  }
-  if (status === 'cancelled') return '분석 취소';
-  if (status === 'failed') return '분석 실패';
-  if (status === 'clarifying') return '확인 필요';
-  if (analysis?.intent === 'cancel') return '취소 처리';
-  if (analysis?.intent === 'correct') return '정정 반영';
-  if (analysis?.intent === 'clarify') return '보충 반영';
-  if (analysis?.intent === 'status') return '상태 확인';
-  return '분석 완료';
-}
-
 // GPT-Live 세션 생성 요청 및 연결 상태 관리
 export function useLiveSession(
   stream: MediaStream | null,
@@ -40,7 +24,7 @@ export function useLiveSession(
   onTranscript: (part: TranscriptLine) => void,
   onEvent: LogEvent,
 ) {
-  const [status, setStatus] = useState<Status>('connecting');
+  const [status, setStatus] = useState<LiveStatus>('connecting');
   const stopSession = useRef<(() => void) | null>(null);
 
   // 마이크 권한이 승인되어 스트림이 생겼을 때만 연결
@@ -88,7 +72,7 @@ export function useLiveSession(
       peer.ontrack = null;
       // 재생 종료 시 입과 표정이 함께 초기화된다. 트랙이 오기 전에는 표정만 초기화한다.
       if (playback) playback.stop();
-      else window.liveSession.setExpression('neutral');
+      else window.liveSession.setExpression(defaultExpression);
       playback = undefined;
     }
 
@@ -300,5 +284,5 @@ export function useLiveSession(
     stopSession.current?.();
   }
 
-  return { status: stream ? status : 'idle', stop };
+  return { status: stream ? status : 'idle', stop } as const;
 }

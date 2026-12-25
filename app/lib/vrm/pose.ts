@@ -1,17 +1,12 @@
 import type { VRM } from '@pixiv/three-vrm';
 import { MathUtils, Vector2, Vector3, type OrthographicCamera } from 'three';
-import { createFaceUpdater, type FaceState } from './face';
+import type { PoseState } from '../status/avatar';
+import { createFaceUpdater } from './face';
 import { applyFocusPose, updateReadingGaze } from './focus';
 import { applyIdlePose } from './idle';
 import { createKeyboard } from './keyboard';
 import { createPointingPose } from './pointing';
 import { applyThinkingPose, thinkingFrown } from './thinking';
-
-export type PoseState = FaceState & {
-  pose: 'idle' | 'thinking' | 'focus' | 'pointing';
-  // Viewer 기준 좌상단 (0, 0), 우하단 (1, 1). 생략하면 마우스를 가리킨다.
-  target?: { x: number; y: number };
-};
 
 type PoseFrame = {
   elapsedMs: number;

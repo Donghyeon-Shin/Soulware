@@ -37,7 +37,7 @@ export function createTaskManager() {
   ): Task {
     if (!delegationId.trim()) throw new Error('위임 ID가 필요해요.');
 
-    // 같은 위임 이벤트가 다시 도착해도 기존 작업을 유지한다.
+    // 같은 위임 이벤트가 다시 도착해도 기존 작업을 유지
     const existing = list().find((task) => task.delegationId === delegationId);
     if (existing) return existing;
 

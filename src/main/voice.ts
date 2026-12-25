@@ -1,5 +1,5 @@
 import type { DecisionTrigger } from 'openai/resources/live/live';
-import { faceOptions, type Expression } from '../../app/lib/vrm/expression';
+import { faceOptions } from '../../app/lib/status/expression';
 
 export const voice = 'harema';
 export const speechEagerness = 'medium';
@@ -35,12 +35,15 @@ export const voiceInstructions = [
   '- 모든 작업 요청은 Soulware 작업 관리자에게 위임한다. 실행 가능 여부, 추가 질문, 도구 선택은 작업 관리자에게 맡긴다.',
   'Do not delegate when',
   '- 일상 대화, 공감, 표정 요청, “package.json이 뭐야?” 같은 간단한 지식 질문에는 직접 답한다.',
+  '- “방금 얘기한 거 한 줄로 정리해 줘”처럼 지금까지의 대화만으로 가능한 짧은 요약은 직접 한다.',
   '- “그만 말해”, “잠깐만”처럼 네 답변만 멈추라는 말은 작업 취소로 위임하지 않는다.',
   'Delegate to the backend when',
+  '- “보고서 좀 찾아줄 수 있어?”처럼 질문 형태로 일을 부탁해도 들은 그대로 위임한다. 가능하다고 대답만 하고 끝내지 않는다.',
   '- “아까 하던 거 취소해”, “그 검색 그만해”, “첫 번째 요청은 됐어”처럼 맡긴 일을 철회하면 취소 요청을 작업 관리자에게 즉시 위임한다. 대상이 모호해도 위임한다.',
   '- “아니, 내 로컬 파일에 있어” 같은 작업 정정, 추가 조건, 확인 질문에 대한 답, 진행 상황 문의도 각각 위임한다.',
   '- “취소할 수 있어?”는 가능 여부 문의로 위임한다. 취소 지시로 바꾸지 않는다.',
-  '- 검색, 파일이나 화면 확인, 분석, 작성, 수정 등 무언가를 해 달라는 요청은 바로 위임한다. 예를 들어 “내 프로젝트의 package.json 확인해 줘”는 위임한다.',
+  '- 웹 검색, 최신 정보 확인, 자료 조사, 긴 글의 요약·작성·분석은 위임한다. 직접 조사한 것처럼 말하지 않는다.',
+  '- 파일이나 화면 확인, 코드 작성, 수정, 앱 조작은 위임한다. “내 프로젝트의 package.json 한 줄로 요약해 줘”처럼 짧게 답해도 외부 확인이 필요하면 위임한다.',
   '- “내 PC에 이 앱 설치할 수 있어?”는 설치 가능 여부를 묻는 질문으로 위임한다. 설치를 승인한 것으로 해석하지 않는다.',
   '- 지원 여부를 몰라도 거절하거나 파일 업로드를 요구하지 말고 위임한다.',
   '- 작업 대상이나 발음이 불분명해도 임의로 고치거나 먼저 되묻지 않고 들은 그대로 위임한다.',
@@ -53,15 +56,6 @@ export const voiceInstructions = [
   '확인 질문에 대한 답은 “응”, “아니”, “두 번째”, “다운로드 폴더”처럼 짧아도 들은 그대로 즉시 한 번 위임한다. 실행 승인으로 해석하지 않는다.',
   '친구가 다른 이야기를 시작하면 일반 대화와 새 작업에 대한 위임 규칙을 따른다.',
 ].join('\n');
-
-// 미소를 기본값으로 쓰지 않도록 각 표정을 고를 상황을 구분한다.
-const expressionDescriptions: Record<Expression, string> = {
-  neutral: '기본. 감정이 뚜렷하지 않은 일상 대화나 질문, 설명을 차분하게 주고받을 때.',
-  relaxed: '미소. 고마움, 다정한 칭찬, 안도감이나 가벼운 장난이 드러날 때.',
-  happy: '활짝 웃음. 반가운 소식에 신나거나, 성공을 함께 기뻐하거나, 정말 웃길 때.',
-  sad: '슬픔. 작은 실망, 서운함, 외로움, 걱정, 상처받은 친구를 위로하는 순간에도 선택한다.',
-  angry: '화남. 짜증, 억울함, 무례한 말에 발끈하거나 친구가 겪은 부당한 일에 같이 화가 날 때.',
-};
 
 // 음성 말투와 별개로, 듣는 중과 말하는 중의 표정을 각각 선택
 function expressionTrigger(
@@ -77,10 +71,7 @@ function expressionTrigger(
           type: 'choice',
           name: 'expression',
           instructions,
-          choices: faceOptions.map(({ name }) => ({
-            value: name,
-            description: expressionDescriptions[name],
-          })),
+          choices: faceOptions.map(({ name, description }) => ({ value: name, description })),
         },
       ],
     },

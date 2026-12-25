@@ -7,8 +7,8 @@ import {
 } from 'electron';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { defaultExpression, isExpression } from '../../app/lib/status/expression';
 import { isTaskContext } from '../../app/lib/transcript';
-import { isExpression } from '../../app/lib/vrm/expression';
 import { createTaskManager } from '../task';
 import { analyzeTask } from '../task/analyze';
 import { createVrmWindow } from '../vrm';
@@ -133,7 +133,10 @@ app.whenReady().then(() => {
     const changed = manager.list().filter((item) => item.changedBy?.number === task.number);
     return [task, ...changed].map(
       ({ id, number, status, changedBy, analysis, question, result, error }) => {
-        const state = { id, number, status, changedBy, question };
+        // 분석 원문은 개발 모드에만 전달하고, 선택된 도구는 이벤트 로그에도 표시한다.
+        const selectedExecutor =
+          status === 'analyzed' ? (analysis?.executor ?? undefined) : undefined;
+        const state = { id, number, status, changedBy, question, selectedExecutor };
         if (!app.isPackaged && devURL) return { ...state, analysis, result, error };
         return state;
       },
@@ -190,7 +193,7 @@ app.whenReady().then(() => {
     win.webContents.backgroundThrottling = true;
     if (avatar.isDestroyed()) return;
     avatar.webContents.send('vrm:mouth', null);
-    avatar.webContents.send('vrm:expression', 'neutral');
+    avatar.webContents.send('vrm:expression', defaultExpression);
   }
   win.webContents.on('did-start-loading', resetFace);
   win.webContents.on('render-process-gone', resetFace);

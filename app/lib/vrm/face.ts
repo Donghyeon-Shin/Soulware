@@ -1,13 +1,7 @@
 import { VRMExpression, VRMExpressionMorphTargetBind, type VRM } from '@pixiv/three-vrm';
 import { MathUtils } from 'three';
-import { faceOptions, type Expression } from './expression';
-import type { Mouth } from './lipSync';
-
-export type FaceState = {
-  expression: Expression;
-  speaking: boolean;
-  mouth?: Mouth;
-};
+import type { FaceState } from '../status/avatar';
+import { faceOptions } from '../status/expression';
 
 // 모음을 덧씌우지 않도록 합치기 전에 분리
 export function separateMouthShapes(vrm: VRM) {
