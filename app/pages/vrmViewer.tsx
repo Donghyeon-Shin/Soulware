@@ -25,6 +25,48 @@ function applyIdlePose(vrm: VRM) {
   vrm.humanoid.update();
 }
 
+// 눈 깜빡임
+function startBlinking(vrm: VRM, render: () => void) {
+  const expressions = vrm.expressionManager;
+  if (!expressions?.getExpression('blink')) return;
+
+  const closeMs = 90;
+  const openAt = closeMs + 40;
+  const endMs = openAt + 150;
+  let timer = 0;
+  let frame = 0;
+
+  function scheduleBlink() {
+    // 2.5초 ~ 5.5초 랜덤 대기
+    timer = window.setTimeout(blink, THREE.MathUtils.randInt(2500, 5500));
+  }
+
+  const blink = () => {
+    const start = performance.now();
+    const animate = (now: number) => {
+      // 눈을 빠르게 감고 잠시 멈춘 뒤 조금 더 천천히 뜨는 애니메이션
+      const elapsed = now - start;
+      const weight =
+        elapsed < closeMs
+          ? THREE.MathUtils.smoothstep(elapsed, 0, closeMs)
+          : 1 - THREE.MathUtils.smoothstep(elapsed, openAt, endMs);
+      expressions.setValue('blink', weight);
+      expressions.update();
+      render();
+
+      if (elapsed < endMs) frame = requestAnimationFrame(animate);
+      else scheduleBlink();
+    };
+    frame = requestAnimationFrame(animate);
+  };
+
+  scheduleBlink();
+  return () => {
+    window.clearTimeout(timer); // 타이머 초기화
+    cancelAnimationFrame(frame); // 애니메이션 취소
+  };
+}
+
 function VrmViewer() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [message, setMessage] = useState('모델을 불러오고 있어요.');
@@ -35,6 +77,7 @@ function VrmViewer() {
     let renderer: THREE.WebGLRenderer | undefined;
     let observer: ResizeObserver | undefined;
     let avatar: VRM | undefined;
+    let stopBlinking: (() => void) | undefined;
 
     async function showModel() {
       const loader = new GLTFLoader();
@@ -66,8 +109,9 @@ function VrmViewer() {
 
       const camera = new THREE.OrthographicCamera();
       camera.position.set(center.x, bounds.max.y, center.z + 3);
+      const render = () => view.render(scene, camera);
 
-      function draw() {
+      function resize() {
         const { clientWidth: width, clientHeight: height } = surface;
         if (!width || !height) return;
         const aspect = width / height;
@@ -82,12 +126,13 @@ function VrmViewer() {
         camera.left = -camera.right;
         camera.updateProjectionMatrix();
         view.setSize(width, height, false);
-        view.render(scene, camera);
+        render();
       }
 
-      draw();
-      observer = new ResizeObserver(draw);
+      resize();
+      observer = new ResizeObserver(resize);
       observer.observe(surface);
+      stopBlinking = startBlinking(vrm, render);
       setMessage('');
     }
 
@@ -102,6 +147,7 @@ function VrmViewer() {
     });
     return () => {
       disposed = true;
+      stopBlinking?.();
       observer?.disconnect();
       if (avatar) VRMUtils.deepDispose(avatar.scene);
       renderer?.dispose();
