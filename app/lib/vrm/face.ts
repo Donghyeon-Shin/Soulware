@@ -1,18 +1,10 @@
 import { VRMExpression, VRMExpressionMorphTargetBind, type VRM } from '@pixiv/three-vrm';
 import { MathUtils } from 'three';
+import { faceOptions, type Expression } from './expression';
 import type { Mouth } from './lipSync';
 
-// 표정 옵션
-export const faceOptions = [
-  { name: 'neutral', label: '기본' },
-  { name: 'relaxed', label: '미소' },
-  { name: 'happy', label: '기쁨' },
-  { name: 'sad', label: '슬픔' },
-  { name: 'angry', label: '화남' },
-] as const;
-
 export type FaceState = {
-  expression: (typeof faceOptions)[number]['name'];
+  expression: Expression;
   speaking: boolean;
   mouth?: Mouth;
 };
@@ -46,9 +38,15 @@ function createBlinkTimer() {
   const openAt = closeMs + 40;
   const endMs = openAt + 150;
   const blinkDelay = () => MathUtils.randInt(2500, 5500);
-  let nextBlink = blinkDelay();
+  let nextBlink: number | undefined;
 
-  return (elapsedMs: number) => {
+  return (elapsedMs: number, happy: boolean) => {
+    // 크게 웃는 동안에는 진행 중인 깜빡임도 취소하고, 웃음이 끝나면 새로 예약한다.
+    if (happy) {
+      nextBlink = undefined;
+      return 0;
+    }
+    nextBlink ??= elapsedMs + blinkDelay();
     const elapsed = elapsedMs - nextBlink;
     if (elapsed < 0) return 0;
     if (elapsed >= endMs) {
@@ -89,9 +87,11 @@ export function createFaceUpdater(vrm: VRM) {
   let speakingMs = 0;
 
   return (face: FaceState, elapsedMs: number, delta: number, frown: number) => {
-    const blink = blinkAt(elapsedMs);
-    // 기쁨은 눈을 감은 표정을 유지하도록 설정
-    const frownWeight = face.expression === 'happy' ? 0 : frown;
+    const happy = face.expression === 'happy';
+    const blink = blinkAt(elapsedMs, happy);
+    // 이미 감은 눈을 다시 뜨지 않고 웃는 눈으로 이어간다.
+    if (happy) weights.happy = Math.max(weights.happy, manager.getValue('blink') ?? 0);
+    const frownWeight = happy ? 0 : frown;
     const demo = face.speaking && !face.mouth;
     const vowel = demo
       ? demoSpeech.find((step) => speakingMs < step.untilMs)?.vowel
@@ -101,7 +101,7 @@ export function createFaceUpdater(vrm: VRM) {
 
     const moveMouth = (name: string, target: number) => {
       const current = manager.getValue(name) ?? 0;
-      const speed = face.mouth ? 42 : 22;
+      const speed = face.mouth ? 42 : 22; // 입 모양 변경 속도 설정
       manager.setValue(name, MathUtils.damp(current, target, speed, delta));
     };
 
@@ -110,11 +110,10 @@ export function createFaceUpdater(vrm: VRM) {
       const selected = face.expression === name;
       const target = MathUtils.lerp(selected ? 1 : 0, name === 'angry' ? 1 : 0, frownWeight);
       weights[name] = MathUtils.damp(weights[name], target, 14, delta);
-      // 기쁨은 이미 눈을 감은 표정이므로 눈깜빡임 제외
-      manager.setValue(name, weights[name] * (name === 'happy' ? 1 : 1 - blink));
+      manager.setValue(name, weights[name] * (1 - blink)); // 표정 setValue
       moveMouth(name + 'Mouth', face.speaking ? 0 : target);
     }
-    manager.setValue('blink', blink * (1 - weights.happy));
+    manager.setValue('blink', blink);
     for (const shape of manager.mouthExpressionNames) {
       moveMouth(shape, shape === vowel ? volume : 0);
     }

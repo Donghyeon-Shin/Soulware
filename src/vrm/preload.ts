@@ -1,5 +1,13 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { Expression } from '../../app/lib/vrm/expression';
 import type { Mouth } from '../../app/lib/vrm/lipSync';
+
+let expression: Expression = 'neutral';
+let lastExpressionAt = 0;
+ipcRenderer.on('vrm:expression', (_event, value: Expression) => {
+  expression = value;
+  lastExpressionAt = performance.now();
+});
 
 let mouth: Mouth | undefined;
 let lastMouthAt = 0;
@@ -29,6 +37,8 @@ const vrmCursor = {
 };
 
 const vrmWindow = {
+  // 새 반응이 없으면 잠시 후 기본 표정으로 돌아간다.
+  getExpression: () => (performance.now() - lastExpressionAt < 1800 ? expression : 'neutral'),
   // 음성 패널이 새로고침되거나 응답을 멈춰도 입이 열린 채 남지 않도록 한다.
   getMouth: () => (performance.now() - lastMouthAt < 180 ? mouth : undefined),
   setControlsActive: (active: boolean) => ipcRenderer.send('vrm:controls', active),

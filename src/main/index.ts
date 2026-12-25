@@ -7,6 +7,7 @@ import {
 } from 'electron';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { isExpression } from '../../app/lib/vrm/expression';
 import { createVrmWindow } from '../vrm';
 import { createLiveSession, openai } from './openai';
 
@@ -119,20 +120,27 @@ app.whenReady().then(() => {
     if (!avatar.isDestroyed()) avatar.close();
   });
 
-  function resetMouth() {
+  // 표정 초기화
+  function resetFace() {
     win.webContents.backgroundThrottling = true;
-    if (!avatar.isDestroyed()) avatar.webContents.send('vrm:mouth', null);
+    if (avatar.isDestroyed()) return;
+    avatar.webContents.send('vrm:mouth', null);
+    avatar.webContents.send('vrm:expression', 'neutral');
   }
-  win.webContents.on('did-start-loading', resetMouth);
-  win.webContents.on('render-process-gone', resetMouth);
+  win.webContents.on('did-start-loading', resetFace);
+  win.webContents.on('render-process-gone', resetFace);
+  ipc.on('live:expression', (event, expression) => {
+    if (!isAppFrame(event) || !isExpression(expression) || avatar.isDestroyed()) return;
+    avatar.webContents.send('vrm:expression', expression);
+  });
   ipc.on('live:mouth', (event, mouth) => {
     if (!isAppFrame(event)) return;
-    if (mouth === null) return resetMouth();
+    if (mouth === null) return resetFace();
     const { vowel, volume } = mouth ?? {};
     if (!['aa', 'ih', 'ou', 'ee', 'oh'].includes(vowel)) return;
     if (!Number.isFinite(volume) || volume < 0 || volume > 1) return;
 
-    // 최소화 중에도 음성 재생과 입 모양 분석 주기를 유지한다.
+    // 최소화 중에도 음성 재생과 입 모양 분석 주기를 유지
     if (win.webContents.backgroundThrottling) win.webContents.backgroundThrottling = false;
     if (!avatar.isDestroyed()) avatar.webContents.send('vrm:mouth', { vowel, volume });
   });

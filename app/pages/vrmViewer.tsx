@@ -7,7 +7,8 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import AvatarControls from '~/components/layout/avatarControls';
 import { Button } from '~/components/ui/button';
 import { cn } from '~/lib/utils';
-import { faceOptions, separateMouthShapes } from '~/lib/vrm/face';
+import { faceOptions } from '~/lib/vrm/expression';
+import { separateMouthShapes } from '~/lib/vrm/face';
 import { createPoseController, type PoseState } from '~/lib/vrm/pose';
 import '../app.css';
 
@@ -203,9 +204,11 @@ function VrmViewer() {
 
         const state = readPreview();
         const mouth = desktop ? window.vrmWindow.getMouth() : undefined;
+        const expression = desktop ? window.vrmWindow.getExpression() : state.expression;
         const cursor = window.vrmCursor.getPosition();
         const moved = cursor?.x !== lastCursor?.x || cursor?.y !== lastCursor?.y;
-        if (moved || state !== lastPreview || state.pose !== 'idle' || state.speaking || mouth) {
+        const reacting = !!mouth || expression !== state.expression;
+        if (moved || state !== lastPreview || state.pose !== 'idle' || state.speaking || reacting) {
           lastActive = now;
         }
         lastCursor = cursor;
@@ -218,7 +221,7 @@ function VrmViewer() {
         const delta = Math.min((now - lastFrame) / 1000, 0.1);
         lastFrame = now;
 
-        pose.update(mouth ? { ...state, speaking: true, mouth } : state, {
+        pose.update(desktop ? { ...state, expression, speaking: !!mouth, mouth } : state, {
           elapsedMs: now - start,
           delta,
           cursor,

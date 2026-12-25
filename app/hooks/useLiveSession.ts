@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { playResponse } from '~/lib/livePlayback';
 import type { TranscriptLine } from '~/lib/transcript';
+import { createExpressionTracker } from '~/lib/vrm/expression';
 
 type Status = 'connecting' | 'connected' | 'closing';
 
@@ -28,6 +29,7 @@ export function useLiveSession(
     const [track] = stream.getAudioTracks();
     peer.addTrack(track, stream);
     const events = peer.createDataChannel('oai-events'); // 데이터 통신 채널
+    const expressions = createExpressionTracker();
     let playback: ReturnType<typeof playResponse> | undefined;
     let requestPending = false;
     let sessionStart = 0;
@@ -49,8 +51,11 @@ export function useLiveSession(
     };
 
     function stopPlayback() {
+      if (!peer.ontrack) return;
       peer.ontrack = null;
-      playback?.stop();
+      // 재생 종료 시 입과 표정이 함께 초기화된다. 트랙이 오기 전에는 표정만 초기화한다.
+      if (playback) playback.stop();
+      else window.liveSession.setExpression('neutral');
       playback = undefined;
     }
 
@@ -120,8 +125,13 @@ export function useLiveSession(
           startMs,
           endMs: event.end_ms ?? startMs,
         };
+        expressions.remember(event.event_id, event.type);
         if (part.speaker === 'AI') playback?.addTranscript(part);
         onTranscript(part);
+      } else if (event?.type === 'decision.event') {
+        if (!sessionStart || !track.enabled) return;
+        const expression = expressions.read(event); // 표정 분석
+        if (expression) window.liveSession.setExpression(expression); // 표정 설정 (Model Input)
       } else if (event?.type === 'session.closed') {
         if (!sessionStart) return finish('연결이 완료되기 전에 서버가 세션을 종료했어요.');
         if (event.reason === 'close_requested') return finish();
