@@ -10,12 +10,12 @@ export const faceOptions = [
   { name: 'angry', label: '화남' },
 ] as const;
 
-export type FacePreview = {
+export type FaceState = {
   expression: (typeof faceOptions)[number]['name'];
   speaking: boolean;
 };
 
-// 마누카는 감정마다 입 모양도 들어 있다. 모음을 덧씌우지 않도록 합치기 전에 분리하기
+// 모음을 덧씌우지 않도록 합치기 전에 분리
 export function separateMouthShapes(vrm: VRM) {
   const manager = vrm.expressionManager;
   if (!manager) return;
@@ -60,7 +60,7 @@ function createBlinkTimer() {
   };
 }
 
-// 말하기 미리보기. 빈 모음은 입을 다물고 잠깐 쉬는 구간
+// 말하기 미리보기 (추후 자동화)
 const demoSpeech = [
   // 모음 시간 설정
   { untilMs: 160, vowel: 'aa' },
@@ -86,15 +86,14 @@ export function createFaceUpdater(vrm: VRM) {
   const durationMs = demoSpeech[demoSpeech.length - 1].untilMs;
   let speakingMs = 0;
 
-  return (preview: FacePreview, elapsedMs: number, delta: number, thinkingProgress = 0) => {
+  return (face: FaceState, elapsedMs: number, delta: number, frown: number) => {
     const blink = blinkAt(elapsedMs);
-    // 고민할 때 화남을 70% 섞는다. 기쁨 표정은 감은 눈을 유지한다.
-    const frown =
-      preview.expression === 'happy' ? 0 : 0.7 * MathUtils.smoothstep(thinkingProgress, 0, 0.75);
-    const vowel = preview.speaking
+    // 기쁨은 눈을 감은 표정을 유지하도록 설정
+    const frownWeight = face.expression === 'happy' ? 0 : frown;
+    const vowel = face.speaking
       ? demoSpeech.find((step) => speakingMs < step.untilMs)?.vowel
       : undefined;
-    speakingMs = preview.speaking ? (speakingMs + delta * 1000) % durationMs : 0;
+    speakingMs = face.speaking ? (speakingMs + delta * 1000) % durationMs : 0;
 
     const moveMouth = (name: string, target: number) => {
       const current = manager.getValue(name) ?? 0;
@@ -103,12 +102,12 @@ export function createFaceUpdater(vrm: VRM) {
 
     for (const { name } of faceOptions) {
       if (name === 'neutral') continue;
-      const selected = preview.expression === name;
-      const target = MathUtils.lerp(selected ? 1 : 0, name === 'angry' ? 1 : 0, frown);
+      const selected = face.expression === name;
+      const target = MathUtils.lerp(selected ? 1 : 0, name === 'angry' ? 1 : 0, frownWeight);
       weights[name] = MathUtils.damp(weights[name], target, 14, delta);
       // 기쁨은 이미 눈을 감은 표정이므로 눈깜빡임 제외
       manager.setValue(name, weights[name] * (name === 'happy' ? 1 : 1 - blink));
-      moveMouth(name + 'Mouth', preview.speaking ? 0 : target);
+      moveMouth(name + 'Mouth', face.speaking ? 0 : target);
     }
     manager.setValue('blink', blink * (1 - weights.happy));
     for (const shape of manager.mouthExpressionNames) {
