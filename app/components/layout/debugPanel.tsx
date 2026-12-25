@@ -4,22 +4,42 @@ import { Button } from '~/components/ui/button';
 import type { TranscriptLine } from '~/lib/transcript';
 
 type DebugPanelProps = {
+  events: { time: string; message: string }[];
+  onClearEvents: () => void;
   transcript: TranscriptLine[];
   onClearTranscript: () => void;
 };
 
-export default function DebugPanel({ transcript, onClearTranscript }: DebugPanelProps) {
-  const [showChat, setShowChat] = useState(false);
-  const [event, setEvent] = useState('화면 미리보기 준비 완료');
-  const chat = useRef<HTMLDivElement>(null);
+// 이전 기록을 읽고 있을 땐 스크롤 위치를 유지한다.
+function useLogScroll(visible: boolean, entries: unknown[]) {
+  const ref = useRef<HTMLDivElement>(null);
   const followLatest = useRef(true);
 
   useLayoutEffect(() => {
-    if (!transcript.length) followLatest.current = true;
-    if (showChat && chat.current && followLatest.current) {
-      chat.current.scrollTop = chat.current.scrollHeight;
+    if (!entries.length) followLatest.current = true;
+    if (visible && ref.current && followLatest.current) {
+      ref.current.scrollTop = ref.current.scrollHeight;
     }
-  }, [showChat, transcript]);
+  }, [visible, entries]);
+
+  function onScroll() {
+    if (!ref.current || !visible) return;
+    const { scrollHeight, scrollTop, clientHeight } = ref.current;
+    followLatest.current = scrollHeight - scrollTop - clientHeight < 24;
+  }
+
+  return { ref, onScroll };
+}
+
+export default function DebugPanel({
+  events,
+  onClearEvents,
+  transcript,
+  onClearTranscript,
+}: DebugPanelProps) {
+  const [showChat, setShowChat] = useState(false);
+  const log = useLogScroll(!showChat, events);
+  const chat = useLogScroll(showChat, transcript);
 
   return (
     <section
@@ -50,32 +70,36 @@ export default function DebugPanel({ transcript, onClearTranscript }: DebugPanel
           className='ml-auto size-7.5'
           title='현재 기록 지우기'
           aria-label='현재 기록 지우기'
-          disabled={showChat ? !transcript.length : !event}
-          onClick={showChat ? onClearTranscript : () => setEvent('')}
+          disabled={showChat ? !transcript.length : !events.length}
+          onClick={showChat ? onClearTranscript : onClearEvents}
         >
           <Trash2 className='size-4.5' />
         </Button>
       </nav>
       <div
         id='log'
-        className='entries'
+        {...log}
+        className='entries space-y-1.5'
         role='log'
         data-empty='표시할 이벤트가 없어요.'
         hidden={showChat}
       >
-        {event}
+        {events.map((event, index) => (
+          <div key={index} className='grid grid-cols-[auto_1fr] gap-2'>
+            <span className='font-mono text-xs leading-[1.75] text-muted-foreground'>
+              {event.time}
+            </span>
+            <span className='wrap-anywhere'>{event.message}</span>
+          </div>
+        ))}
       </div>
       <div
         id='chat'
-        ref={chat}
+        {...chat}
         className='entries space-y-1.5'
         role='log'
         data-empty='아직 대화 기록이 없어요.'
         hidden={!showChat}
-        onScroll={({ currentTarget }) => {
-          const { scrollHeight, scrollTop, clientHeight } = currentTarget;
-          followLatest.current = scrollHeight - scrollTop - clientHeight < 24;
-        }}
       >
         {/* 대화 기록 표시 */}
         {transcript.map((line, index) => (

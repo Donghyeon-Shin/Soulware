@@ -8,10 +8,17 @@ import { useMicrophone } from '~/hooks/useMicrophone';
 import type { TranscriptLine } from '~/lib/transcript';
 
 type VoicePanelProps = {
+  onEvent: (message: string) => void;
   onTranscript: (part: TranscriptLine) => void;
 };
 
-export default function VoicePanel({ onTranscript }: VoicePanelProps) {
+function formatElapsed(ms: number) {
+  const seconds = Math.floor(ms / 1000);
+  const minutes = Math.floor(seconds / 60);
+  return `${String(minutes).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+export default function VoicePanel({ onEvent, onTranscript }: VoicePanelProps) {
   const [mode, setMode] = useState<'데모' | '라이브'>('데모');
   const [demoRunning, setDemoRunning] = useState(false);
   const toggleButton = useRef<HTMLButtonElement>(null);
@@ -21,11 +28,48 @@ export default function VoicePanel({ onTranscript }: VoicePanelProps) {
   const live = mode === '라이브';
   const running = live ? Boolean(mic.stream) : demoRunning;
   const busy = running || mic.pending;
+  const phase = demoRunning ? 'demo' : mic.pending ? 'pending' : session.status;
+  const previousPhase = useRef(phase);
+  const [elapsed, setElapsed] = useState('00:00');
+  const lastDuration = useRef('00:00');
 
   // 전역 단축키도 버튼의 현재 동작과 비활성화 상태를 그대로 따른다.
   useEffect(() => {
     return window.windowControls?.onToggleVoice(() => toggleButton.current?.click());
   }, []);
+
+  // 연결 대기와 서버의 종료 확인 시간은 대화 시간에 포함하지 않는다.
+  useEffect(() => {
+    const previous = previousPhase.current;
+    previousPhase.current = phase;
+
+    if (phase === 'demo' || phase === 'connected') {
+      onEvent(phase === 'demo' ? '데모 시작' : 'GPT-Live 연결됨');
+      const start = performance.now();
+      const readTime = () => formatElapsed(performance.now() - start);
+      const timer = window.setInterval(() => setElapsed(readTime()), 250);
+      return () => {
+        window.clearInterval(timer);
+        lastDuration.current = readTime();
+      };
+    }
+
+    if (phase === 'pending') onEvent('마이크 연결 중');
+    else if (phase === 'connecting') onEvent('마이크 연결 완료 · GPT-Live 연결 중');
+    else if (phase === 'closing') {
+      setElapsed(lastDuration.current);
+      onEvent('라이브 종료 중');
+    } else if (phase === 'idle') {
+      setElapsed('00:00'); // 타이머 초기화
+      if (previous === 'demo') onEvent(`데모 종료 · ${lastDuration.current}`);
+      else if (previous === 'closing' || previous === 'connected') {
+        const reason = mic.error ? `오류 · ${mic.error}` : '라이브 종료';
+        onEvent(`${reason} · ${lastDuration.current}`);
+      } else if (mic.error) onEvent(`오류 · ${mic.error}`);
+      else if (previous === 'pending') onEvent('마이크 연결 취소');
+      else if (previous === 'connecting') onEvent('GPT-Live 연결 취소');
+    }
+  }, [phase, mic.error, onEvent]);
 
   let state = running ? '듣고 있어요' : '대화 대기 중';
   let action = running ? '대화 종료' : '데모 시작';
@@ -89,9 +133,9 @@ export default function VoicePanel({ onTranscript }: VoicePanelProps) {
         <div className='flex items-center gap-2.5 font-mono tracking-[0.6px] text-muted-foreground'>
           <i
             className='size-1.75 rounded-full bg-muted-foreground/60 data-[running=true]:bg-primary'
-            data-running={running}
+            data-running={phase === 'demo' || phase === 'connected'}
           />
-          <span id='elapsed'>00:00</span>
+          <span id='elapsed'>{elapsed}</span>
         </div>
       </div>
 
