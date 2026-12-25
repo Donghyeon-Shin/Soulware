@@ -165,11 +165,11 @@ export default function DebugPanel({
                 onClick={() => onOpenTask(taskId)}
               >
                 {/* Event 상세 보기 */}
-                <span className='wrap-anywhere'>{message}</span>
+                <span className='wrap-anywhere whitespace-pre-wrap'>{message}</span>
                 <ChevronRight className='size-4 shrink-0' />
               </button>
             ) : (
-              <span className='wrap-anywhere'>{message}</span>
+              <span className='wrap-anywhere whitespace-pre-wrap'>{message}</span>
             )}
           </div>
         ))}

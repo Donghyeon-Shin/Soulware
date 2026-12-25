@@ -13,6 +13,7 @@ import { checkCodexLogin } from '../codex';
 import { askInWindow } from '../codex/approval';
 import { createTaskManager } from '../task';
 import { analyzeTask } from '../task/analyze';
+import { codexReport, startCodexTask } from '../task/codex';
 import { createVrmWindow } from '../vrm';
 import { createLiveSession, openai } from './openai';
 
@@ -163,7 +164,8 @@ app.whenReady().then(() => {
     if (!isAppFrame(event) || !openai || !taskManager || typeof id !== 'string') return;
     if (lastQuestionId !== undefined && typeof lastQuestionId !== 'string') return;
     const manager = taskManager;
-    const task = await analyzeTask(openai, manager, id, taskController.signal, lastQuestionId);
+    const { signal } = taskController;
+    const task = await analyzeTask(openai, manager, id, signal, lastQuestionId);
     if (!task) {
       const previous = manager.get(id);
       if (manager !== taskManager && previous && !previous.changedBy) {
@@ -172,18 +174,37 @@ app.whenReady().then(() => {
       return []; // 다른 위임이 중단한 분석은 그 위임의 응답에서 이미 갱신
     }
 
+    if (manager !== taskManager || signal.aborted || manager.get(id) !== task) return [];
+    // Renderer는 실행 명령이나 경로를 전달하지 않음
+    const execution = startCodexTask(manager, task, {
+      version: app.getVersion(),
+      cwd: app.isPackaged ? app.getPath('home') : app.getAppPath(),
+      downloads: app.getPath('downloads'),
+      desktop: app.getPath('desktop'),
+      signal,
+      onUpdate(report) {
+        if (!win.isDestroyed() && isAppFrame(event)) {
+          win.webContents.send('task:update', report);
+        }
+      },
+    });
+
     // 이번 위임과 이 위임이 바꾼 기존 작업을 함께 갱신
     const changed = manager.list().filter((item) => item.changedBy?.number === task.number);
-    return [task, ...changed].map(
-      ({ id, number, status, changedBy, analysis, question, result, error }) => {
-        // 분석 원문은 개발 모드에만 전달하고, 선택된 도구는 이벤트 로그에도 표시
-        const selectedExecutor =
-          status === 'analyzed' ? (analysis?.executor ?? undefined) : undefined;
-        const state = { id, number, status, changedBy, question, selectedExecutor };
-        if (!app.isPackaged && devURL) return { ...state, analysis, result, error };
-        return state;
-      },
-    );
+    return [execution ?? task, ...changed].map((item) => {
+      const { id, number, status, changedBy, analysis, question, result, error } = item;
+      const statusAnswer =
+        analysis?.intent === 'status' && status === 'completed' ? result : undefined;
+      const selectedExecutor =
+        status === 'analyzed' ? (analysis?.executor ?? undefined) : undefined;
+      const state =
+        item === execution
+          ? codexReport(item)
+          : { id, number, status, changedBy, question, selectedExecutor, statusAnswer };
+      // 분석 원문은 개발 모드에만 전달
+      if (!app.isPackaged && devURL) return { ...state, analysis, result, error };
+      return state;
+    });
   });
 
   function disconnectLive() {

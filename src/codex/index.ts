@@ -193,9 +193,10 @@ function runAppServer(
         const controller = new AbortController();
         pending = { id, itemId: params.itemId, controller };
         askApproval(request, controller.signal)
-          .then((decision) => {
+          .then((choice) => {
             if (outcome || pending?.controller !== controller) return;
             pending = undefined;
+            const decision = choice === 'decline' && request.cancelOnDecline ? 'cancel' : choice;
             send({ id, result: approvalResult(request.kind, params, decision) });
             if (decision === 'cancel') finish({ status: 'cancelled' });
           })
@@ -215,6 +216,18 @@ function runAppServer(
           if (item.type === 'commandExecution' || item.type === 'fileChange') {
             items.set(item.id, item);
           }
+        }
+        if (method === 'item/fileChange/patchUpdated' && params.turnId === turnId) {
+          const item = items.get(params.itemId);
+          if (item?.type !== 'fileChange') return;
+          // 검토 중인 내용이 바뀌면 이전 창의 결정으로 새 패치를 승인할 수 없다.
+          if (
+            pending?.itemId === params.itemId &&
+            JSON.stringify(item.changes) !== JSON.stringify(params.changes)
+          ) {
+            return finish({ status: 'approvalRequired' });
+          }
+          item.changes = params.changes;
         }
         if (method === 'item/completed' && params.turnId === turnId) {
           const { item } = params;

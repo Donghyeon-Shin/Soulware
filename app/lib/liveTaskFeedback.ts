@@ -5,7 +5,7 @@ import type {
 } from 'openai/resources/live/live';
 import type { TaskReport } from '../../src/task/types';
 
-// 확인 질문과 취소 안내는 같은 음성 채널로 전달
+// 확인 질문과 취소·상태 안내는 같은 음성 채널로 전달
 export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: string) => void) {
   const pending = new Map<string, { questionId?: string; label: string; closed: boolean }>();
   let lastQuestion: { id: string; startMs: number } | undefined;
@@ -23,10 +23,12 @@ export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: s
           previous.changedBy?.number === task.number &&
           previous.changedBy.intent === 'cancel',
       );
-    const content = cancelled ? '작업 취소 완료' : task.status === 'clarifying' && task.question;
+    const question = task.status === 'clarifying' ? task.question : undefined;
+    const content = cancelled ? '작업 취소 완료' : (question ?? task.statusAnswer);
     if (!content) return;
 
-    const label = `작업 위임 #${task.number} · ${cancelled ? '취소 안내' : '확인 질문'} 전달`;
+    const kind = cancelled ? '취소 안내' : question ? '확인 질문' : '상태 안내';
+    const label = `작업 위임 #${task.number} · ${kind} 전달`;
     const eventId = crypto.randomUUID();
     const event: CommentaryAppendEvent = {
       type: 'session.commentary.append', // GPT-Live 결과 이벤트 append
@@ -36,7 +38,7 @@ export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: s
     };
     try {
       channel.send(JSON.stringify(event));
-      pending.set(eventId, { questionId: cancelled ? undefined : task.id, label, closed: false });
+      pending.set(eventId, { questionId: question ? task.id : undefined, label, closed: false });
     } catch {
       log(`${label} 실패`);
     }
@@ -54,7 +56,7 @@ export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: s
     if (event.type === 'error') {
       log(`${feedback.label} 실패`);
     } else {
-      // 취소 안내는 새 답변을 기다리지 않음
+      // 확인 질문만 새 답변을 기다린다.
       if (feedback.questionId && (!lastQuestion || event.start_ms >= lastQuestion.startMs)) {
         lastQuestion = { id: feedback.questionId, startMs: event.start_ms };
       }

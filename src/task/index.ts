@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { taskStatusLabels } from '../../app/lib/status/taskLabels.ts';
 import type { Task, TaskAnalysis, TaskStatus, TaskUpdate } from './types';
 
 // 현재 상태에서 이동할 수 있는 다음 상태
@@ -15,8 +16,8 @@ const transitions: Record<TaskStatus, TaskStatus[]> = {
   ],
   analyzed: ['clarifying', 'awaitingApproval', 'running', 'completed', 'failed', 'cancelled'],
   clarifying: ['analyzing', 'cancelled'], // 사용자에게 의도 재확인
-  awaitingApproval: ['running', 'cancelled'], // 실행 승인 대기
-  running: ['completed', 'failed', 'cancelled'], // 작업 진행
+  awaitingApproval: ['running', 'failed', 'cancelled'], // 실행 승인 대기
+  running: ['awaitingApproval', 'completed', 'failed', 'cancelled'], // 작업 진행
   completed: [], // 완료
   failed: [], // 실패
   cancelled: [], // 취소
@@ -24,7 +25,7 @@ const transitions: Record<TaskStatus, TaskStatus[]> = {
 
 export function createTaskManager() {
   const tasks = new Map<string, Task>();
-  const analyses = new Map<string, AbortController>();
+  const controllers = new Map<string, AbortController>();
 
   function list() {
     return Array.from(tasks.values()); // 모든 작업 목록 반환
@@ -62,13 +63,18 @@ export function createTaskManager() {
     const task = tasks.get(id);
     if (!task || !transitions[task.status].includes(change.status)) return;
 
-    // 실행 중인 작업
-    if (change.status === 'running') {
-      // 여러 작업을 접수해도 실행 중인 작업은 하나만 허용
-      if (list().some((item) => item.status === 'running')) return;
-      // 승인을 요청한 뒤 실행할 도구나 작업 내용이 바뀌면 진행하지 않음
+    const hasPlan = change.status === 'awaitingApproval' || change.status === 'running';
+    if (hasPlan) {
+      // 승인창을 기다리는 동안에도 한 작업만 실행한다.
       if (
-        task.status === 'awaitingApproval' &&
+        list().some(
+          (item) =>
+            item.id !== id && (item.status === 'running' || item.status === 'awaitingApproval'),
+        )
+      )
+        return;
+      if (
+        (task.status === 'awaitingApproval' || task.status === 'running') &&
         (task.executor !== change.executor || task.instruction !== change.instruction)
       ) {
         return;
@@ -76,7 +82,6 @@ export function createTaskManager() {
     }
 
     // 원본 요청과 ID는 유지하고 현재 상태에 해당하는 값만 반영
-    const hasPlan = change.status === 'awaitingApproval' || change.status === 'running';
     const updated: Task = Object.freeze({
       ...task,
       status: change.status,
@@ -92,25 +97,55 @@ export function createTaskManager() {
       error: change.status === 'failed' ? change.error : undefined,
     });
     tasks.set(id, updated);
-    if (task.status === 'analyzing') {
-      const controller = analyses.get(id);
-      analyses.delete(id);
+    if (!hasPlan && change.status !== 'analyzing') {
+      const controller = controllers.get(id);
+      controllers.delete(id);
       if (change.status === 'cancelled') controller?.abort();
     }
     return updated;
   }
 
+  function track(task: Task, session: AbortSignal) {
+    const controller = new AbortController();
+    controllers.set(task.id, controller);
+    return { task, signal: AbortSignal.any([session, controller.signal]) };
+  }
+
   function startAnalysis(id: string, session: AbortSignal) {
     if (session.aborted || tasks.get(id)?.status !== 'pending') return;
     const task = update(id, { status: 'analyzing' });
-    if (!task) return;
-    const controller = new AbortController();
-    analyses.set(id, controller);
-    return { task, signal: AbortSignal.any([session, controller.signal]) };
+    if (task) return track(task, session);
+  }
+
+  function startExecution(id: string, session: AbortSignal) {
+    const task = tasks.get(id);
+    if (session.aborted || task?.status !== 'analyzed' || !task.analysis?.executor) return;
+    const { intent, executor, summary } = task.analysis;
+    if (!['new', 'correct', 'clarify'].includes(intent) || !summary.trim()) return;
+    const running = update(id, { status: 'running', executor, instruction: summary });
+    if (running) return track(running, session);
   }
 
   // 분석 결과가 돌아온 순간의 상태로 대상 작업을 다시 확인한다.
   function applyAnalysis(id: string, analysis: TaskAnalysis) {
+    const task = tasks.get(id);
+    if (task?.status !== 'analyzing') return;
+    // 번호를 생략한 진행 조회는 실행 중인 작업을 우선한다. 직전의 조회나 취소 안내는 건너뛴다.
+    if (analysis.intent === 'status' && analysis.targetTaskNumber === null) {
+      const recent = list()
+        .slice(0, task.number - 1)
+        .reverse();
+      const target =
+        recent.find((task) => task.status === 'running' || task.status === 'awaitingApproval') ??
+        recent.find((task) => task.status === 'analyzing' || task.status === 'pending') ??
+        recent.find(
+          (task) =>
+            task.analysis?.executor ||
+            task.status === 'clarifying' ||
+            (!task.analysis && task.status === 'failed'),
+        );
+      if (target) analysis = { ...analysis, targetTaskNumber: target.number };
+    }
     const waiting = analysis.answerTo === null ? undefined : list()[analysis.answerTo - 1];
     if (analysis.answerTo !== null && waiting?.status !== 'clarifying') {
       return update(id, { status: 'failed', error: '이미 처리된 확인 질문이에요.' });
@@ -144,6 +179,9 @@ export function createTaskManager() {
       });
     }
 
+    if (intent === 'status' && targetTaskNumber === null) {
+      return update(id, { status: 'completed', result: '진행 중인 작업이 없어요.' });
+    }
     const target = list().find((task) => task.number === targetTaskNumber);
     if (!target || target.number >= current.number) {
       return update(id, { status: 'clarifying', question: '어떤 작업을 말하는 거야?' });
@@ -151,7 +189,7 @@ export function createTaskManager() {
     if (intent === 'status') {
       return update(id, {
         status: 'completed',
-        result: `위임 #${target.number} · ${target.status}`,
+        result: `위임 #${target.number} · ${taskStatusLabels[target.status]}`,
       });
     }
 
@@ -172,5 +210,13 @@ export function createTaskManager() {
     return current;
   }
 
-  return { create, get: (id: string) => tasks.get(id), list, update, startAnalysis, applyAnalysis };
+  return {
+    create,
+    get: (id: string) => tasks.get(id),
+    list,
+    update,
+    startAnalysis,
+    applyAnalysis,
+    startExecution,
+  };
 }

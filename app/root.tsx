@@ -1,9 +1,10 @@
-import { useCallback, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import Header from '~/components/layout/header';
 import DebugPanel from '~/components/layout/debugPanel';
 import TaskDetails from '~/components/layout/taskDetails';
 import type { LogEvent, TaskPreview } from '~/hooks/useLiveSession';
+import { taskLabel } from '~/lib/status/taskLabels';
 import { transcriptReducer } from '~/lib/transcript';
 import VoicePanel from '~/pages/voicePanel';
 import './app.css';
@@ -36,6 +37,15 @@ function Root() {
     const entry = createEvent(message, task?.id);
     setEvents((previous) => [...previous, entry]);
   }, []);
+
+  // 라이브를 종료한 직후 도착한 작업 종료 상태도 기존 이벤트에 반영
+  useEffect(
+    () =>
+      window.liveSession?.onTaskUpdate((update) => {
+        addEvent(`작업 위임 #${update.number} · ${taskLabel(update)}`, { id: update.id, update });
+      }),
+    [addEvent],
+  );
 
   function clearEvents() {
     previews.current.clear();

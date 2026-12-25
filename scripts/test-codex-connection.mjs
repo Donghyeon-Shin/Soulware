@@ -191,6 +191,64 @@ test('승인 철회 후 도착한 허용은 서버로 보내지 않는다', asyn
   await result;
 });
 
+// Windows에서 읽기 전용 범위를 벗어나면 decline 없이 이 조합이 올 수 있다.
+for (const choice of ['accept', 'decline']) {
+  test(`일회성 허용과 취소만 제공하는 명령도 승인창에서 처리한다 (${choice})`, async (t) => {
+    const ask = t.mock.fn(async () => choice);
+    const { result, requests, emit, item, complete } = startTurn(t, ask);
+    const availableDecisions = ['accept', { acceptWithExecpolicyAmendment: {} }, 'cancel'];
+    emit({ ...approval, params: { ...approval.params, kind: 'command', availableDecisions } });
+    await Promise.resolve();
+    assert.equal(ask.mock.calls[0].arguments[0].cancelOnDecline, true);
+    assert.deepEqual(requests[5], {
+      id: approval.id,
+      result: { decision: choice === 'accept' ? 'accept' : 'cancel' },
+    });
+    if (choice === 'accept') {
+      item({ type: 'agentMessage', phase: 'final_answer', text: '파일 생성 완료' });
+      complete('completed');
+      assert.equal((await result).status, 'completed');
+    } else {
+      assert.equal((await result).status, 'cancelled');
+    }
+  });
+}
+
+test('세션 전체 허용만 가능한 요청은 일회성으로 승인하지 않는다', async (t) => {
+  const ask = t.mock.fn(async () => 'accept');
+  const { result, emit } = startTurn(t, ask);
+  emit({
+    ...approval,
+    params: { ...approval.params, availableDecisions: ['acceptForSession', 'cancel'] },
+  });
+  assert.equal((await result).status, 'approvalRequired');
+  assert.equal(ask.mock.callCount(), 0);
+});
+
+test('나중에 도착한 파일 변경 내용을 보여 주고 검토 중 바뀌면 이전 허용을 무시한다', async (t) => {
+  const decision = Promise.withResolvers();
+  const ask = t.mock.fn(() => decision.promise);
+  const { result, emit, requests } = startTurn(t, ask);
+  const params = { threadId: 'thread-1', turnId: 'turn-1', itemId: 'patch-1' };
+  emit({
+    method: 'item/started',
+    params: { ...params, item: { id: params.itemId, type: 'fileChange', changes: [] } },
+  });
+  const patch = (diff) =>
+    emit({
+      method: 'item/fileChange/patchUpdated',
+      params: { ...params, changes: [{ path: 'calculator.py', kind: { type: 'add' }, diff }] },
+    });
+  patch('print(1+2)');
+  emit({ id: 9, method: 'item/fileChange/requestApproval', params });
+  assert.match(ask.mock.calls[0].arguments[0].details, /calculator\.py\nprint\(1\+2\)/);
+  patch('print(3+4)');
+  decision.resolve('accept');
+  assert.equal((await result).status, 'approvalRequired');
+  assert.ok(ask.mock.calls[0].arguments[1].aborted);
+  assert.ok(!requests.some((request) => request.id === 9));
+});
+
 test('다른 턴의 요청에는 창을 띄우거나 승인하지 않는다', async (t) => {
   const ask = t.mock.fn(async () => 'accept');
   const { result, emit } = startTurn(t, ask);

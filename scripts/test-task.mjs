@@ -4,6 +4,7 @@ import { createLiveTaskFeedback } from '../app/lib/liveTaskFeedback.ts';
 import { taskLabel } from '../app/lib/status/taskLabels.ts';
 import { getTaskContext, isTaskContext } from '../app/lib/transcript.ts';
 import { analyzeTask } from '../src/task/analyze.ts';
+import { startCodexTask } from '../src/task/codex.ts';
 import { createTaskManager } from '../src/task/index.ts';
 
 const plan = { executor: 'codex', instruction: '다운로드 폴더에서 PDF 개수 조회' };
@@ -150,6 +151,133 @@ function decide(manager, request, intent, targetTaskNumber, question = null, ans
   });
 }
 
+// Codex 실행과 승인창도 모의 함수로 대체한다.
+function codexSession() {
+  const session = new AbortController();
+  const reports = [];
+  const options = {
+    version: '0.1.0',
+    cwd: 'project',
+    downloads: 'downloads',
+    desktop: 'desktop',
+    signal: session.signal,
+    onUpdate: (report) => reports.push(report),
+  };
+  return { manager: createTaskManager(), session, options, reports };
+}
+
+test('분석한 Codex 요청을 한 번 실행하고 같은 위임에 최종 답을 저장한다', async (t) => {
+  const { manager, options, reports } = codexSession();
+  const task = manager.create('a', '거기서 개수 알려줘', [{ speaker: '나', text: '이전 발화' }]);
+  const analysis = {
+    ...correction,
+    intent: 'new',
+    targetTaskNumber: null,
+    executor: 'codex',
+    summary: plan.instruction,
+  };
+  const client = { responses: { create: () => response(analysis) } };
+  const analyzed = await analyzeTask(client, manager, task.id, options.signal);
+  const run = t.mock.fn(async () => ({
+    status: 'completed',
+    text: 'PDF 2개',
+    commandSucceeded: true,
+  }));
+  const running = startCodexTask(manager, analyzed, options, run);
+  assert.equal(running.status, 'running');
+  assert.equal(running.instruction, plan.instruction);
+  assert.equal(taskLabel({ ...running, selectedExecutor: running.executor }), 'Codex 실행 중');
+  assert.equal(startCodexTask(manager, analyzed, options, run), undefined);
+  assert.equal(run.mock.callCount(), 1);
+  const [, input] = run.mock.calls[0].arguments;
+  assert.equal(input.cwd, options.downloads);
+  assert.ok(input.instruction.includes(plan.instruction));
+  assert.ok(!input.instruction.includes('이전 발화'));
+  await Promise.resolve();
+  assert.equal(manager.get(task.id).result, 'PDF 2개');
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].id, task.id);
+  assert.equal(taskLabel(reports[0]), 'Codex 완료 · PDF 2개');
+});
+
+test('가능 여부, 확인 질문, 다른 도구는 Codex를 실행하지 않는다', (t) => {
+  const { manager, options } = codexSession();
+  const run = t.mock.fn();
+  const capability = decide(manager, '조회할 수 있어?', 'capability', null);
+  const question = decide(manager, '그거 찾아줘', 'unknown', null, '어떤 파일?');
+  const other = manager.create('other', '글 작성');
+  manager.update(other.id, { status: 'analyzing' });
+  const llm = manager.applyAnalysis(other.id, {
+    ...correction,
+    intent: 'new',
+    targetTaskNumber: null,
+  });
+  for (const task of [capability, question, llm]) {
+    assert.equal(startCodexTask(manager, task, options, run), undefined);
+    assert.equal(manager.get(task.id), task);
+  }
+  assert.equal(run.mock.callCount(), 0);
+});
+
+test('승인을 기다리는 동안 다른 실행을 막고 답변 후 같은 작업을 이어 간다', async () => {
+  const { manager, options, reports } = codexSession();
+  const task = decide(manager, '프로젝트 파일 확인', 'new', null);
+  const approval = Promise.withResolvers();
+  const run = async (_, input, signal) => {
+    assert.equal(input.cwd, options.cwd);
+    const decision = await input.askApproval({ kind: 'command', details: '조회' }, signal);
+    return { status: 'completed', text: decision };
+  };
+  startCodexTask(manager, task, options, run, () => approval.promise);
+  assert.equal(taskLabel(reports[0]), 'Codex 승인 대기 중');
+  const second = decide(manager, '문서 목록 확인', 'new', null);
+  assert.equal(startCodexTask(manager, second, options, run).status, 'failed');
+  assert.equal(manager.get(task.id).status, 'awaitingApproval');
+  approval.resolve('accept');
+  await new Promise(setImmediate);
+  assert.deepEqual(reports.map(taskLabel), [
+    'Codex 승인 대기 중',
+    'Codex 실행 중',
+    'Codex 완료 · accept',
+  ]);
+});
+
+test('세션 종료나 대체 후 도착한 Codex 응답은 완료로 기록하지 않는다', async () => {
+  for (const disconnect of [true, false]) {
+    const { manager, session, options, reports } = codexSession();
+    const task = decide(manager, '문서 확인', 'new', null);
+    const pending = Promise.withResolvers();
+    let worker;
+    startCodexTask(manager, task, options, (_, input, signal) => {
+      worker = signal;
+      return pending.promise;
+    });
+    if (disconnect) session.abort();
+    else decide(manager, '다른 문서 확인', 'correct', task.number);
+    assert.equal(worker.aborted, true);
+    pending.resolve({ status: 'completed', text: '늦은 응답' });
+    await Promise.resolve();
+    assert.equal(manager.get(task.id).status, 'cancelled');
+    assert.equal(manager.get(task.id).result, undefined);
+    assert.deepEqual(reports.map(taskLabel), disconnect ? ['Codex 작업 취소'] : []);
+  }
+});
+
+test('Codex 로그인 실패와 예외에는 안전한 오류만 표시한다', async () => {
+  for (const status of ['signedOut', 'timeout', 'approvalRequired', 'exception']) {
+    const { manager, options, reports } = codexSession();
+    const task = decide(manager, '문서 확인', 'new', null);
+    startCodexTask(manager, task, options, async () => {
+      if (status === 'exception') throw new Error('원본 오류');
+      return { status };
+    });
+    await new Promise(setImmediate);
+    assert.equal(manager.get(task.id).status, 'failed');
+    assert.match(taskLabel(reports[0]), /Codex 실행 실패/);
+    assert.doesNotMatch(taskLabel(reports[0]), /원본 오류|undefined/);
+  }
+});
+
 test('취소는 지정한 작업만 중단하고 늦은 결과나 중복 요청은 무시한다', () => {
   const manager = createTaskManager();
   const first = decide(manager, '문서 정리', 'new', null);
@@ -181,7 +309,7 @@ test('상태와 가능 여부는 조회만 하고 대상이 모호하거나 종�
   const manager = createTaskManager();
   const first = decide(manager, '문서 요약', 'new', null);
   const status = decide(manager, '어디까지 했어?', 'status', first.number);
-  assert.match(status.result, /#1.*analyzed/);
+  assert.equal(status.result, '위임 #1 · 분석 완료 · 실행 전');
   decide(manager, '취소할 수 있어?', 'capability', first.number);
   const unclear = decide(manager, '그거', 'unknown', null, '무엇을 말하는 거야?');
   assert.equal(unclear.status, 'clarifying');
@@ -191,6 +319,114 @@ test('상태와 가능 여부는 조회만 하고 대상이 모호하거나 종�
   const finished = manager.update(first.id, { status: 'completed', result: '완료' });
   assert.equal(decide(manager, '요약 취소', 'cancel', first.number).status, 'clarifying');
   assert.equal(manager.get(first.id), finished);
+});
+
+test('바탕화면 파일 요청에는 시스템 바탕화면을 사용하고 거절 시 취소로 마친다', async () => {
+  const { manager, options, reports } = codexSession();
+  const task = decide(manager, '파이썬 계산기를 만들어 바탕 화면에 저장해 줘', 'new', null);
+  let input;
+  let decision;
+  startCodexTask(
+    manager,
+    task,
+    options,
+    async (_, request, signal) => {
+      input = request;
+      decision = await request.askApproval(
+        { kind: 'command', details: 'test', cancelOnDecline: true },
+        signal,
+      );
+      return { status: 'cancelled' };
+    },
+    async () => 'decline',
+  );
+  await new Promise(setImmediate);
+  assert.equal(input.cwd, options.desktop);
+  assert.match(input.instruction, /현재 작업 폴더가 사용자의 바탕화면/);
+  assert.equal(decision, 'cancel');
+  assert.deepEqual(reports.map(taskLabel), ['Codex 승인 대기 중', 'Codex 작업 취소']);
+});
+
+test('진행 질문은 모델을 호출하지 않고 실제 작업 상태를 조회한다', async (t) => {
+  const manager = createTaskManager();
+  const create = t.mock.fn();
+  const ask = (question) => {
+    const { id } = manager.create(crypto.randomUUID(), question);
+    return analyzeTask({ responses: { create } }, manager, id, new AbortController().signal);
+  };
+  assert.equal((await ask('지금 작업 중이야?')).result, '진행 중인 작업이 없어요.');
+  const first = decide(manager, '파일 확인', 'new', null);
+  manager.update(first.id, { status: 'running', ...plan });
+  manager.update(first.id, { status: 'completed', result: '개인 파일 내용' });
+  const current = decide(manager, '계산기 만들어 줘', 'new', null);
+  manager.update(current.id, { status: 'running', ...plan });
+  const question = decide(manager, '다른 검색', 'unknown', null, '어느 폴더야?');
+  for (const phrase of [
+    '작업중이냐고',
+    '아직 하고 있어?',
+    '지금 작업 중이야?',
+    '어디까지 했어?',
+    '작업 중인지 알려 줘',
+    '작업이 진행 중이야?',
+    '작업하고 있는 중이야?',
+  ]) {
+    const status = await ask(phrase);
+    assert.equal(status.analysis.intent, 'status');
+    assert.equal(status.analysis.executor, null);
+    assert.equal(status.analysis.targetTaskNumber, current.number);
+    assert.equal(status.result, '위임 #3 · 실행 중');
+  }
+  assert.equal((await ask('2번 작업 상태 알려줘')).result, '위임 #2 · 완료');
+  assert.equal((await ask('위임 #2 상태는?')).result, '위임 #2 · 완료');
+  manager.update(current.id, { status: 'awaitingApproval', ...plan });
+  assert.equal((await ask('지금 진행 중이야?')).result, '위임 #3 · 승인 대기 중');
+  assert.equal(manager.get(question.id).status, 'clarifying');
+  assert.equal(manager.get(current.id).status, 'awaitingApproval');
+  assert.equal(create.mock.callCount(), 0);
+});
+
+test('분석에 실패한 직후 상태를 물으면 이전 작업의 결과로 답하지 않는다', async () => {
+  const manager = createTaskManager();
+  decide(manager, '문서 요약', 'new', null);
+  const task = manager.create('failed', '계산기 생성');
+  manager.startAnalysis(task.id, new AbortController().signal);
+  manager.update(task.id, { status: 'failed', error: '분석 실패' });
+  const status = decide(manager, '다 됐어?', 'status', null);
+  assert.equal(status.result, '위임 #2 · 실패');
+});
+
+test('계산기 생성이 실패한 뒤 반복해서 물어도 이전 상태 조회를 대상으로 삼지 않는다', async () => {
+  const manager = createTaskManager();
+  const task = decide(manager, '계산기 생성', 'new', null);
+  manager.update(task.id, { status: 'running', ...plan });
+  manager.update(task.id, { status: 'failed', error: '내부 오류 원문' });
+  for (const text of ['지금 작업 중이야?', '아직 작업하고 있어?', '작업 진행 상황은?']) {
+    const request = manager.create(text, text);
+    const status = await analyzeTask(null, manager, request.id, new AbortController().signal);
+    assert.equal(status.result, '위임 #1 · 실패');
+    assert.equal(
+      taskLabel({ ...status, statusAnswer: status.result }),
+      '상태 확인 · 위임 #1 · 실패',
+    );
+  }
+});
+
+test('작업이라는 단어가 섞인 명령이나 별도 대상 질문은 기존 분석을 거친다', async (t) => {
+  const manager = createTaskManager();
+  const create = t.mock.fn(async () =>
+    response({ ...correction, intent: 'new', targetTaskNumber: null }),
+  );
+  const phrases = [
+    '작업 중인 파일 찾아줘',
+    '서버가 작업 중이야?',
+    '작업 중이면 취소해',
+    '작업 중이야? 영어로 번역해 줘',
+  ];
+  for (const text of phrases) {
+    const request = manager.create(text, text);
+    await analyzeTask({ responses: { create } }, manager, request.id, new AbortController().signal);
+  }
+  assert.equal(create.mock.callCount(), phrases.length);
 });
 
 test('같은 대상의 더 늦은 정정 응답은 이미 반영된 취소를 바꾸지 않는다', () => {
@@ -305,16 +541,26 @@ test('취소 대상을 되물어도 GPT-Live에는 취소 완료 사실만 한 �
   assert.match(logs.at(-1), /취소 안내 전달/);
 });
 
-test('상태 조회나 세션 종료, 실패한 취소는 취소 안내를 보내지 않는다', () => {
+test('상태를 물으면 그 상태만 전달하고 파일 내용이나 취소 안내는 보내지 않는다', () => {
   const { feedback, sent } = mockFeedback();
   const manager = createTaskManager();
   const task = decide(manager, '검색', 'new', null);
   const status = decide(manager, '진행 상황', 'status', task.number);
-  feedback.send('status', [status]);
+  feedback.send('status', [
+    { id: status.id, number: status.number, status: status.status, statusAnswer: status.result },
+  ]);
+  feedback.send('result', [{ ...task, status: 'completed', result: '개인 파일 내용' }]);
   feedback.send('closed', [{ ...task, status: 'cancelled' }]);
   feedback.send('failed', [{ ...task, status: 'failed' }]);
   feedback.send('empty', []);
-  assert.equal(sent.length, 0);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].content, '위임 #1 · 분석 완료 · 실행 전');
+  feedback.handle({
+    type: 'session.commentary.appended',
+    client_event_id: sent[0].event_id,
+    start_ms: 100,
+  });
+  assert.equal(feedback.latestQuestion(), undefined);
 });
 
 test('짧은 답을 원래 요청 및 확인 질문과 함께 분석하고 실행은 승인하지 않는다', async () => {

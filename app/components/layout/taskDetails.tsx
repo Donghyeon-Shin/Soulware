@@ -53,7 +53,7 @@ export default function TaskDetails({ task, onClose }: TaskDetailsProps) {
           </section>
           <section className='space-y-2 wrap-anywhere'>
             <h3 className='flex flex-wrap items-center gap-2 font-semibold text-foreground'>
-              GPT 분석
+              {task.statusAnswer ? 'Task Manager' : 'GPT 분석'}
               {analysis && (
                 <span className='rounded-md bg-primary/10 px-2 py-0.5 text-xs text-primary'>
                   {intentLabels[analysis.intent]}
@@ -67,7 +67,7 @@ export default function TaskDetails({ task, onClose }: TaskDetailsProps) {
               )}
             </h3>
             {task.status === 'analyzing' && <p>요청과 이전 작업을 확인하고 있어요.</p>}
-            {task.status === 'cancelled' && !changedBy && (
+            {task.status === 'cancelled' && !changedBy && task.selectedExecutor !== 'codex' && (
               <p>라이브가 종료되어 분석을 중단했어요.</p>
             )}
             {changedBy && (
@@ -79,7 +79,9 @@ export default function TaskDetails({ task, onClose }: TaskDetailsProps) {
             {task.status === 'clarifying' && !originalRequest && (
               <p>요청 원문이 없어 분석을 건너뛰었어요.</p>
             )}
-            {task.error && <p className='text-destructive'>{task.error}</p>}
+            {task.selectedExecutor !== 'codex' && task.error && (
+              <p className='text-destructive'>{task.error}</p>
+            )}
             {analysis?.answerTo && (
               <p className='text-primary'>
                 위임 #{analysis.answerTo}의 확인 질문에 대한 답변이에요.
@@ -87,8 +89,20 @@ export default function TaskDetails({ task, onClose }: TaskDetailsProps) {
             )}
             {analysis && <p>{analysis.summary}</p>}
             {task.question && <p className='text-primary'>{task.question}</p>}
-            {task.result && <p className='text-primary'>{task.result}</p>}
+            {task.selectedExecutor !== 'codex' && task.result && (
+              <p className='text-primary'>{task.result}</p>
+            )}
           </section>
+          {task.selectedExecutor === 'codex' && (
+            <section className='space-y-2 wrap-anywhere'>
+              <h3 className='font-semibold text-primary'>Codex 작업</h3>
+              {task.status === 'running' && <p>실행 중이에요.</p>}
+              {task.status === 'awaitingApproval' && <p>승인창에서 답변을 기다리고 있어요.</p>}
+              {task.status === 'cancelled' && <p>작업이 취소됐어요.</p>}
+              {task.error && <p className='text-destructive'>{task.error}</p>}
+              {task.result && <p className='whitespace-pre-wrap text-foreground'>{task.result}</p>}
+            </section>
+          )}
           <section>
             <h3 className='mb-2 font-semibold text-foreground'>
               이전 대화{' '}

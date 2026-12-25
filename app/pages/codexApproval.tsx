@@ -78,6 +78,9 @@ function ApprovalWindow({ request }: { request: CodexApproval }) {
             이번 작업이 끝날 때까지 유지돼요.
           </p>
         )}
+        {request.cancelOnDecline && (
+          <p className='mr-auto text-xs text-muted-foreground'>거절하면 이번 작업이 취소돼요.</p>
+        )}
         <Button variant='outline' className='min-w-20' onClick={() => decide('decline')}>
           거절
         </Button>

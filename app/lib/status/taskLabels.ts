@@ -1,4 +1,17 @@
-import type { TaskAnalysis, TaskExecutor, TaskReport } from '../../../src/task/types';
+import type { TaskAnalysis, TaskExecutor, TaskReport, TaskStatus } from '../../../src/task/types';
+
+// Task 상태
+export const taskStatusLabels: Record<TaskStatus, string> = {
+  pending: '접수됨',
+  analyzing: '요청 분석 중',
+  analyzed: '분석 완료 · 실행 전',
+  clarifying: '추가 확인 대기 중',
+  awaitingApproval: '승인 대기 중',
+  running: '실행 중',
+  completed: '완료',
+  failed: '실패',
+  cancelled: '취소됨',
+};
 
 export const intentLabels: Record<TaskAnalysis['intent'], string> = {
   new: '새 작업',
@@ -16,15 +29,31 @@ export const executorLabels: Record<TaskExecutor, string> = {
   llm: 'LLM',
 };
 
-export function taskLabel({ status, changedBy, analysis, selectedExecutor }: TaskReport) {
+export function taskLabel({
+  status,
+  changedBy,
+  analysis,
+  selectedExecutor,
+  statusAnswer,
+  result,
+  error,
+}: TaskReport) {
   if (changedBy) {
     const action = changedBy.intent === 'cancel' ? '취소됨' : '대체됨';
     return `${action} · 위임 #${changedBy.number}`;
+  }
+  if (selectedExecutor === 'codex') {
+    if (status === 'running') return 'Codex 실행 중';
+    if (status === 'awaitingApproval') return 'Codex 승인 대기 중';
+    if (status === 'completed') return `Codex 완료 · ${result}`;
+    if (status === 'cancelled') return 'Codex 작업 취소';
+    if (status === 'failed') return `Codex 실행 실패 · ${error}`;
   }
   if (status === 'cancelled') return '분석 취소';
   if (status === 'failed') return '분석 실패';
   if (status === 'clarifying') return '확인 필요';
   if (analysis?.intent === 'cancel') return '취소 처리';
+  if (statusAnswer) return `상태 확인 · ${statusAnswer}`;
   if (analysis?.intent === 'status') return '상태 확인';
   if (analysis?.intent === 'capability') return '가능 여부 문의';
 

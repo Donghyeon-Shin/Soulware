@@ -28,6 +28,14 @@ const liveSession = {
     ipcRenderer.invoke('task:register', delegationId, context),
   analyzeTask: (id: string, lastQuestionId?: string): Promise<TaskReport[] | undefined> =>
     ipcRenderer.invoke('task:analyze', id, lastQuestionId),
+  // 작업 업데이트 이벤트 등록
+  onTaskUpdate(callback: (report: TaskReport) => void) {
+    const listener = (_event: Electron.IpcRendererEvent, report: TaskReport) => callback(report);
+    ipcRenderer.on('task:update', listener);
+    return () => {
+      ipcRenderer.removeListener('task:update', listener);
+    };
+  },
   // 입 모양
   setMouth: (mouth: Mouth | null) => ipcRenderer.send('live:mouth', mouth),
   // 표정

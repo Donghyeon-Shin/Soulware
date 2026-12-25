@@ -73,17 +73,29 @@ export function readApproval(
   const reason = typeof params.reason === 'string' ? params.reason : undefined;
   if (method === 'item/commandExecution/requestApproval') {
     const choices = params.availableDecisions;
-    if (choices && (!choices.includes('accept') || !choices.includes('decline'))) return;
+    // 샌드박스 밖의 명령은 거절 대신 턴 취소만 제공하기도 한다.
+    const cancelOnDecline = choices && !choices.includes('decline');
+    if (
+      choices &&
+      (!choices.includes('accept') || (cancelOnDecline && !choices.includes('cancel')))
+    )
+      return;
+    const rejection = cancelOnDecline ? { cancelOnDecline: true } : {};
     const network = params.networkApprovalContext;
     if (network) {
       if (!network.host || !network.protocol) return;
-      return { kind: 'network', reason, details: `${network.protocol}://${network.host}` };
+      return {
+        kind: 'network',
+        reason,
+        details: `${network.protocol}://${network.host}`,
+        ...rejection,
+      };
     }
     if (params.kind && params.kind !== 'command') return;
     const details = params.command ?? item?.command;
     const cwd = params.cwd ?? item?.cwd;
     if (!details?.trim() || !cwd?.trim()) return;
-    return { kind: 'command', reason, details, cwd };
+    return { kind: 'command', reason, details, cwd, ...rejection };
   }
 
   if (method === 'item/fileChange/requestApproval') {

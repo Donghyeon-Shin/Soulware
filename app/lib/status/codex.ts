@@ -15,6 +15,7 @@ export type CodexApproval = {
   details: string;
   cwd?: string;
   reason?: string;
+  cancelOnDecline?: boolean;
   preview?: boolean;
 };
 
