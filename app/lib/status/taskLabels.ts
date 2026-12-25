@@ -18,6 +18,7 @@ export const intentLabels: Record<TaskAnalysis['intent'], string> = {
   new: '새 작업',
   correct: '요청 정정',
   clarify: '정보 보충',
+  followUp: '후속 작업',
   cancel: '취소 요청',
   status: '진행 확인',
   capability: '가능 여부 확인',
@@ -35,6 +36,7 @@ export function taskLabel({
   changedBy,
   analysis,
   selectedExecutor,
+  sourceTaskNumber,
   statusAnswer,
   result,
   error,
@@ -44,13 +46,14 @@ export function taskLabel({
     return `${action} · 위임 #${changedBy.number}`;
   }
   if (selectedExecutor === 'codex') {
-    if (status === 'queued') return 'Codex 실행 대기 중';
-    if (status === 'running') return 'Codex 실행 중';
-    if (status === 'awaitingApproval') return 'Codex 승인 대기 중';
-    if (status === 'clarifying') return 'Codex 추가 확인 필요';
-    if (status === 'completed') return `Codex 완료 · ${result}`;
-    if (status === 'cancelled') return 'Codex 작업 취소';
-    if (status === 'failed') return `Codex 실행 실패 · ${error}`;
+    const label = sourceTaskNumber ? `후속 작업 · 위임 #${sourceTaskNumber} 참조 · Codex` : 'Codex';
+    if (status === 'queued') return `${label} 실행 대기 중`;
+    if (status === 'running') return `${label} 실행 중`;
+    if (status === 'awaitingApproval') return `${label} 승인 대기 중`;
+    if (status === 'clarifying') return `${label} 추가 확인 필요`;
+    if (status === 'completed') return `${label} 완료 · ${result}`;
+    if (status === 'cancelled') return `${label} 작업 취소`;
+    if (status === 'failed') return `${label} 실행 실패 · ${error}`;
   }
   if (status === 'cancelled') return '분석 취소';
   if (status === 'failed') return '분석 실패';
@@ -61,6 +64,9 @@ export function taskLabel({
   if (analysis?.intent === 'capability') return '가능 여부 문의';
 
   const selection = selectedExecutor ? `${executorLabels[selectedExecutor]} 선택` : '분석 완료';
+  if (analysis?.intent === 'followUp') {
+    return `후속 작업 · 위임 #${analysis.targetTaskNumber} 참조 · ${selection} · 실행 전`;
+  }
   if (analysis?.intent === 'correct') return `정정 반영 · ${selection}`;
   if (analysis?.intent === 'clarify') return `보충 반영 · ${selection}`;
   return selection;

@@ -113,6 +113,7 @@ export function createTaskManager(onStatusChange?: () => void) {
       executor: hasPlan ? change.executor : task.executor,
       instruction: hasPlan ? change.instruction : task.instruction,
       result: hasResult ? change.result : undefined,
+      voiceSummary: change.status === 'completed' ? change.voiceSummary : undefined,
       // 후속 작업을 위한 codex 컨텍스트 저장
       codexContext:
         context &&
@@ -145,6 +146,14 @@ export function createTaskManager(onStatusChange?: () => void) {
     if (task) return track(task, session);
   }
 
+  // 같은 세션에서 이미 끝난 실행 결과 하나만 참조
+  function followUpSource(task: Task) {
+    const number = task.analysis?.targetTaskNumber;
+    if (task.analysis?.intent !== 'followUp' || !number || number >= task.number) return;
+    const source = list()[number - 1];
+    if (source?.status === 'completed' && source.executor && source.result?.trim()) return source;
+  }
+
   function startExecution(
     id: string,
     session: AbortSignal,
@@ -153,9 +162,11 @@ export function createTaskManager(onStatusChange?: () => void) {
     const task = tasks.get(id);
     if (session.aborted || task?.status !== 'analyzed' || !task.analysis?.executor) return;
     const { intent, executor, summary } = task.analysis;
-    if (!['new', 'correct', 'clarify'].includes(intent) || !summary.trim()) return;
+    if (!['new', 'correct', 'clarify', 'followUp'].includes(intent) || !summary.trim()) return;
+    const source = followUpSource(task);
+    if (intent === 'followUp' && !source) return;
     const planned = update(id, { status, executor, instruction: summary });
-    if (planned) return track(planned, session);
+    if (planned) return { ...track(planned, session), source };
   }
 
   // 분석 결과가 돌아온 순간의 상태로 대상 작업을 다시 확인
@@ -226,6 +237,11 @@ export function createTaskManager(onStatusChange?: () => void) {
 
     if (intent === 'status' && targetTaskNumber === null) {
       return update(id, { status: 'completed', result: '진행 중인 작업이 없어요.' });
+    }
+    // 원본의 상태와 승인 내역은 변경하지 않는다.
+    if (intent === 'followUp') {
+      if (followUpSource(current)) return current;
+      return update(id, { status: 'clarifying', question: '어떤 작업 결과를 이어서 볼까?' });
     }
     const target = list().find((task) => task.number === targetTaskNumber);
     if (!target || target.number >= current.number) {

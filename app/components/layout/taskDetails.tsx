@@ -88,6 +88,9 @@ export default function TaskDetails({ task, onClose }: TaskDetailsProps) {
               </p>
             )}
             {analysis && <p>{analysis.summary}</p>}
+            {analysis?.intent === 'followUp' && task.status === 'analyzed' && (
+              <p className='text-primary'>후속 작업으로 분류했어요. 아직 실행하지 않았어요.</p>
+            )}
             {task.selectedExecutor !== 'codex' && task.question && (
               <p className='text-primary'>{task.question}</p>
             )}
@@ -95,7 +98,7 @@ export default function TaskDetails({ task, onClose }: TaskDetailsProps) {
               <p className='text-primary'>{task.result}</p>
             )}
           </section>
-          {task.selectedExecutor === 'codex' && (
+          {task.selectedExecutor === 'codex' && task.status !== 'analyzed' && (
             <section className='space-y-2 wrap-anywhere'>
               <h3 className='font-semibold text-primary'>Codex 작업</h3>
               {task.status === 'queued' && <p>대기열에 있어요. 자리가 나면 순서대로 시작해요.</p>}

@@ -2,15 +2,24 @@ export type TaskExecutor = 'codex' | 'computerUse' | 'llm';
 
 // 작업 관리자가 판단한 발화의 의도, 대상, 추천 도구
 export type TaskAnalysis = Readonly<{
-  intent: 'new' | 'correct' | 'clarify' | 'cancel' | 'status' | 'capability' | 'unknown';
+  intent:
+    | 'new'
+    | 'correct'
+    | 'clarify'
+    | 'followUp' // 이미 완료된 작업의 결과를 참조할 때
+    | 'cancel'
+    | 'status'
+    | 'capability'
+    | 'unknown';
   answerTo: number | null; // 답변한 확인 질문의 위임 번호
-  targetTaskNumber: number | null;
+  targetTaskNumber: number | null; // followUp이면 결과를 참조할 완료 작업 번호
   summary: string;
   executor: TaskExecutor | null; // 도구 선택만으로 실행 계획이나 승인이 생기지 않는다.
+  workingDirectory: string | null; // 명시된 작업 위치. 실제 경로는 Main에서 확인한다.
   question: string | null;
 }>;
 
-// 현재 라이브 세션의 Main에만 보관한다. 화면과 음성에 전달하는 TaskReport에서는 제외한다.
+// 경로와 목록은 현재 라이브 세션의 Main에 보관하고 후속 작업 판단에는 summary만 전달한다.
 export type CodexContext = Readonly<{
   cwd: string;
   summary: string;
@@ -28,7 +37,7 @@ export type TaskUpdate =
       executor: TaskExecutor;
       instruction: string;
     }
-  | { status: 'completed'; result: string; codexContext?: CodexContext }
+  | { status: 'completed'; result: string; voiceSummary?: string; codexContext?: CodexContext }
   | { status: 'failed'; error: string }
   | { status: 'cancelled'; changedBy?: TaskChange };
 
@@ -52,6 +61,7 @@ export type Task = Readonly<{
   executor?: TaskExecutor;
   question?: string;
   result?: string;
+  voiceSummary?: string;
   codexContext?: CodexContext;
   error?: string;
 }>;
@@ -61,4 +71,9 @@ export type TaskContext = Pick<Task, 'originalRequest' | 'recentConversation'>;
 export type TaskReport = Pick<
   Task,
   'id' | 'number' | 'status' | 'changedBy' | 'analysis' | 'question' | 'result' | 'error'
-> & { selectedExecutor?: TaskExecutor; statusAnswer?: string };
+> & {
+  selectedExecutor?: TaskExecutor;
+  statusAnswer?: string;
+  sourceTaskNumber?: number;
+  liveResult?: { content: string; fallback?: string };
+};

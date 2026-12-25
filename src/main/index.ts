@@ -15,6 +15,7 @@ import { askInWindow } from '../codex/approval';
 import { createTaskManager } from '../task';
 import { analyzeTask } from '../task/analyze';
 import { codexReport, startCodexTask } from '../task/codex';
+import { resolveWorkingDirectory } from '../task/workingDirectory';
 import { createVrmWindow } from '../vrm';
 import { createLiveSession, openai } from './openai';
 
@@ -97,8 +98,8 @@ app.whenReady().then(() => {
           {
             preview: true,
             kind: 'command',
-            reason: '다운로드 폴더에 PDF 파일이 몇 개 있는지 확인하려고 해요.',
-            cwd: 'C:\\Users\\Demo\\Downloads',
+            reason: '선택한 폴더에 PDF 파일이 몇 개 있는지 확인하려고 해요.',
+            cwd: 'D:\\Demo\\자료',
             details: '(Get-ChildItem -File -Filter *.pdf).Count',
           },
           preview.signal,
@@ -191,9 +192,8 @@ app.whenReady().then(() => {
     // Renderer는 실행 명령이나 경로를 전달하지 않음
     const execution = startCodexTask(manager, task, {
       version: app.getVersion(),
-      cwd: app.isPackaged ? app.getPath('home') : app.getAppPath(),
-      downloads: app.getPath('downloads'),
-      desktop: app.getPath('desktop'),
+      resolveCwd: (requested, previous) =>
+        resolveWorkingDirectory(requested, previous, (folder) => app.getPath(folder)),
       signal,
       onUpdate(report) {
         if (!win.isDestroyed() && isAppFrame(event)) {
