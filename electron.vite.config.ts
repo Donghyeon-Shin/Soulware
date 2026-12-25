@@ -7,7 +7,9 @@ export default defineConfig({
   main: {
     build: {
       rolldownOptions: {
-        input: { index: resolve('src/main/index.ts'), vrm: resolve('src/vrm/index.ts') },
+        input: { index: resolve('src/main/index.ts'), vrm: resolve('src/vrm/standalone.ts') },
+        // 공유 코드도 두 진입점과 같은 폴더에 두어 __dirname 기준 경로를 유지한다.
+        output: { chunkFileNames: '[name]-[hash].js' },
       },
     },
   },

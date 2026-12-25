@@ -41,13 +41,13 @@ function trackCursor(win: BrowserWindow, pageURL: string, getBounds: () => Elect
   win.once('closed', () => clearInterval(timer));
 }
 
-app.whenReady().then(() => {
+export function createVrmWindow(mode: 'desktop' | 'preview') {
   const devURL = process.env.ELECTRON_RENDERER_URL;
   const page =
     !app.isPackaged && devURL
       ? new URL('vrm.html', devURL)
       : pathToFileURL(join(__dirname, '../renderer/vrm.html'));
-  const desktop = !process.argv.includes('--preview');
+  const desktop = mode === 'desktop';
   if (desktop) page.searchParams.set('desktop', '1');
 
   // model 파일 경로
@@ -81,6 +81,5 @@ app.whenReady().then(() => {
   win.webContents.on('will-navigate', (event) => event.preventDefault());
   trackCursor(win, page.href, getBounds);
   win.loadURL(page.href);
-});
-
-app.on('window-all-closed', () => app.quit());
+  return win;
+}
