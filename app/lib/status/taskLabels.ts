@@ -45,8 +45,9 @@ export function taskLabel({
     const action = changedBy.intent === 'cancel' ? '취소됨' : '대체됨';
     return `${action} · 위임 #${changedBy.number}`;
   }
-  if (selectedExecutor === 'codex') {
-    const label = sourceTaskNumber ? `후속 작업 · 위임 #${sourceTaskNumber} 참조 · Codex` : 'Codex';
+  if (selectedExecutor && status !== 'analyzed') {
+    const name = executorLabels[selectedExecutor];
+    const label = sourceTaskNumber ? `후속 작업 · 위임 #${sourceTaskNumber} 참조 · ${name}` : name;
     if (status === 'queued') return `${label} 실행 대기 중`;
     if (status === 'running') return `${label} 실행 중`;
     if (status === 'awaitingApproval') return `${label} 승인 대기 중`;

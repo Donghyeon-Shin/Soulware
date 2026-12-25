@@ -15,6 +15,8 @@ import { askInWindow } from '../codex/approval';
 import { createTaskManager } from '../task';
 import { analyzeTask } from '../task/analyze';
 import { codexReport, startCodexTask } from '../task/codex';
+import { llmReport, startLlmTask } from '../task/llm';
+import type { TaskReport } from '../task/types';
 import { resolveWorkingDirectory } from '../task/workingDirectory';
 import { createVrmWindow } from '../vrm';
 import { createLiveSession, openai } from './openai';
@@ -190,17 +192,22 @@ app.whenReady().then(() => {
 
     if (manager !== taskManager || signal.aborted || manager.get(id) !== task) return [];
     // Renderer는 실행 명령이나 경로를 전달하지 않음
-    const execution = startCodexTask(manager, task, {
-      version: app.getVersion(),
-      resolveCwd: (requested, previous) =>
-        resolveWorkingDirectory(requested, previous, (folder) => app.getPath(folder)),
-      signal,
-      onUpdate(report) {
-        if (!win.isDestroyed() && isAppFrame(event)) {
-          win.webContents.send('task:update', report);
-        }
-      },
-    });
+    const onUpdate = (report: TaskReport) => {
+      if (!win.isDestroyed() && isAppFrame(event)) {
+        win.webContents.send('task:update', report);
+      }
+    };
+    const useLlm = task.analysis?.executor === 'llm';
+    const execution = useLlm
+      ? startLlmTask(openai, manager, task, signal, onUpdate)
+      : startCodexTask(manager, task, {
+          version: app.getVersion(),
+          resolveCwd: (requested, previous) =>
+            resolveWorkingDirectory(requested, previous, (folder) => app.getPath(folder)),
+          signal,
+          onUpdate,
+        });
+    const executionReport = useLlm ? llmReport : codexReport;
 
     // 이번 위임과 이 위임이 바꾼 기존 작업을 함께 갱신
     const changed = manager.list().filter((item) => item.changedBy?.number === task.number);
@@ -212,7 +219,7 @@ app.whenReady().then(() => {
         status === 'analyzed' ? (analysis?.executor ?? undefined) : undefined;
       const state =
         item === execution
-          ? codexReport(item)
+          ? executionReport(item)
           : { id, number, status, changedBy, question, selectedExecutor, statusAnswer };
       // 분석 원문은 개발 모드에만 전달
       if (!app.isPackaged && devURL) return { ...state, analysis, result, error };

@@ -9,6 +9,7 @@ import { getTaskContext, isTaskContext } from '../app/lib/transcript.ts';
 import { analyzeTask } from '../src/task/analyze.ts';
 import { codexReport, startCodexTask } from '../src/task/codex.ts';
 import { createTaskManager } from '../src/task/index.ts';
+import { llmReport, startLlmTask } from '../src/task/llm.ts';
 
 const plan = { executor: 'codex', instruction: '다운로드 폴더에서 PDF 개수 조회' };
 
@@ -249,7 +250,7 @@ test('새 요청을 분석해도 실행 중인 Codex에 집중하고, 실행이 
   assert.equal(pose(), 'thinking');
   manager.update(next.id, { status: 'clarifying', question: '어떤 파일이야?' });
   assert.equal(pose(), 'idle');
-  assert.equal(getTaskPose([{ ...task, executor: 'llm', status: 'running' }]), 'idle');
+  assert.equal(getTaskPose([{ ...task, executor: 'llm', status: 'running' }]), 'thinking');
 });
 
 test('분석한 Codex 요청을 한 번 실행하고 같은 위임에 최종 답을 저장한다', async (t) => {
@@ -595,7 +596,102 @@ test('가능 여부, 확인 질문, 다른 도구는 Codex를 실행하지 않�
   assert.equal(run.mock.callCount(), 0);
 });
 
-test('승인 대기 두 건은 각각 실행 자리를 유지하고 자기 창의 응답만 받는다', async () => {
+function llmRequest(manager, id) {
+  const task = manager.create(id, '리만 가설을 한 문단으로 설명해 줘');
+  manager.update(task.id, { status: 'analyzing' });
+  return manager.applyAnalysis(task.id, {
+    ...correction,
+    intent: 'new',
+    targetTaskNumber: null,
+    summary: '리만 가설을 한 문단으로 설명',
+  });
+}
+
+test('LLM은 검색 없이 Luna를 한 번 호출하고 고민하다가 같은 위임의 로그에만 답변을 남긴다', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const manager = createTaskManager();
+  const session = new AbortController();
+  const { feedback, sent } = mockFeedback();
+  const reports = [];
+  const task = llmRequest(manager, 'live-llm');
+  const answer = '첫 문단\n\n두 번째 문단';
+  const create = t.mock.fn(async () => ({ status: 'completed', output_text: answer }));
+  const client = { responses: { create } };
+  const onUpdate = (report) => {
+    reports.push(report);
+    feedback.onTaskUpdate(report);
+  };
+  feedback.trackTask(task.id, task.delegationId);
+  const running = startLlmTask(client, manager, task, session.signal, onUpdate);
+  assert.equal(taskLabel(llmReport(running)), 'LLM 실행 중');
+  assert.equal(getTaskPose(manager.list()), 'thinking');
+  feedback.send(task.delegationId, [llmReport(running)]);
+  assert.equal(startLlmTask(client, manager, task, session.signal, onUpdate), undefined);
+  await new Promise(setImmediate);
+  assert.equal(create.mock.callCount(), 1);
+  const [body, options] = create.mock.calls[0].arguments;
+  assert.equal(body.model, 'gpt-6-luna');
+  assert.equal(body.reasoning.effort, 'low');
+  assert.equal(body.tools, undefined);
+  assert.equal(body.store, false);
+  assert.equal(options.maxRetries, 0);
+  assert.deepEqual(JSON.parse(body.input), {
+    instruction: task.analysis.summary,
+    originalRequest: task.originalRequest,
+  });
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].id, task.id);
+  assert.equal(taskLabel(reports[0]), 'LLM 완료 · ' + answer);
+  assert.equal(manager.get(task.id).result, answer);
+  assert.equal(getTaskPose(manager.list()), 'idle');
+  t.mock.timers.tick(1000);
+  assert.equal(sent.length, 0);
+});
+
+test('LLM은 Codex와 함께 실행해도 타이핑을 유지하고 세션 종료 후 답변은 버린다', async (t) => {
+  const { manager, session, options, reports } = codexSession();
+  const pending = Promise.withResolvers();
+  const create = t.mock.fn(() => pending.promise);
+  const start = (task) =>
+    startLlmTask({ responses: { create } }, manager, task, session.signal, options.onUpdate);
+  const codex = decide(manager, '파일 확인', 'new', null);
+  assert.equal(start(codex), undefined);
+  manager.startExecution(codex.id, session.signal);
+  const running = start(llmRequest(manager, 'first'));
+  assert.equal(getTaskPose(manager.list()), 'focus');
+  assert.equal(start(llmRequest(manager, 'second')).status, 'failed');
+  await new Promise(setImmediate);
+  assert.equal(create.mock.callCount(), 1);
+  session.abort();
+  assert.equal(create.mock.calls[0].arguments[1].signal.aborted, true);
+  pending.resolve({ status: 'completed', output_text: '늦은 답변' });
+  await new Promise(setImmediate);
+  assert.equal(manager.get(running.id).status, 'cancelled');
+  assert.deepEqual(reports.map(taskLabel), ['LLM 작업 취소']);
+});
+
+test('LLM의 빈 답변, 불완전한 출력, 요청 오류는 원문을 노출하지 않고 실패로 표시한다', async () => {
+  const { manager, session, options, reports } = codexSession();
+  for (const create of [
+    () => ({ status: 'completed', output_text: '  ' }),
+    () => ({ status: 'incomplete', output_text: '미완성 원문' }),
+    () => {
+      throw Object.assign(new Error('오류 원문'), { status: 429 });
+    },
+  ]) {
+    const task = llmRequest(manager, String(reports.length));
+    startLlmTask({ responses: { create } }, manager, task, session.signal, options.onUpdate);
+    await new Promise(setImmediate);
+    const report = reports.at(-1);
+    assert.equal(report.id, task.id);
+    assert.equal(report.status, 'failed');
+    assert.match(taskLabel(report), /LLM 실행 실패/);
+    assert.doesNotMatch(JSON.stringify(report), /원문/);
+  }
+  assert.match(reports.at(-1).error, /사용 한도/);
+});
+
+test('승인 대기 두 건은 각각 실행 자리를 유지하고 자기 창의 응답만 받는다', async (t) => {
   const { manager, options, reports } = codexSession();
   const approvals = [Promise.withResolvers(), Promise.withResolvers()];
   const ask = ({ taskNumber }) => approvals[taskNumber - 1].promise;
