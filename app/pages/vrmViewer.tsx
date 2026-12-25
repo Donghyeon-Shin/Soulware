@@ -37,21 +37,27 @@ function VrmViewer() {
       renderer = view;
       view.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 
-      // 창 크기가 달라져도 전신이 보이도록 모델의 실제 크기에 맞춘다.
       const bounds = new THREE.Box3().setFromObject(vrm.scene, true);
       const center = bounds.getCenter(new THREE.Vector3());
-      const size = bounds.getSize(new THREE.Vector3());
+      const modelHeight = bounds.max.y - bounds.min.y;
+      // 손동작을 위해 처음 T 자세에서 양팔을 펼친 폭의 90%를 기준으로 잡는다.
+      const gestureWidth = (bounds.max.x - bounds.min.x) * 0.9;
       const camera = new THREE.OrthographicCamera();
-      camera.position.set(center.x, center.y, center.z + 3);
+      camera.position.set(center.x, bounds.max.y, center.z + 3);
 
       function draw() {
         const { clientWidth: width, clientHeight: height } = surface;
         if (!width || !height) return;
+        // 창이 좁아져도 상반신 구도는 유지한다.
         const aspect = width / height;
-        const halfHeight = Math.max(size.y, size.x / aspect) * 0.55;
-        camera.top = halfHeight;
-        camera.bottom = -halfHeight;
-        camera.right = halfHeight * aspect;
+        const portraitHeight = THREE.MathUtils.clamp(
+          gestureWidth / aspect,
+          modelHeight * 0.28,
+          modelHeight * 0.4,
+        );
+        camera.top = portraitHeight * 0.04;
+        camera.bottom = camera.top - portraitHeight;
+        camera.right = (portraitHeight * aspect) / 2;
         camera.left = -camera.right;
         camera.updateProjectionMatrix();
         view.setSize(width, height, false);
