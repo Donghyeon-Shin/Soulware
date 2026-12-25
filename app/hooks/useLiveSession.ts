@@ -43,6 +43,8 @@ export function useLiveSession(
     peer.addTrack(track, stream);
     const events = peer.createDataChannel('oai-events'); // 데이터 통신 채널
     const feedback = createLiveTaskFeedback(events, onEvent);
+    // 이벤트 로그와 달리 음성 안내는 이 세션에서 등록한 작업만 받는다.
+    const unsubscribeResults = window.liveSession.onTaskUpdate(feedback.onTaskUpdate);
     const expressions = createExpressionTracker();
     const taskParts: TranscriptLine[] = [];
     const delegations = new Map<string, { afterMs: number; offsetMs: number; failed: boolean }>();
@@ -79,6 +81,8 @@ export function useLiveSession(
     function disconnectMain() {
       if (disconnectedMain) return;
       disconnectedMain = true;
+      unsubscribeResults();
+      feedback.stop();
       try {
         window.liveSession.disconnect();
       } catch {
@@ -171,6 +175,7 @@ export function useLiveSession(
       onEvent(`${title} 등록 · 분석 중 · ${history}`, { id: task.id, preview });
 
       // 각 위임은 독립적으로 분석한다. 먼저 등록된 작업의 응답을 기다리지 않는다.
+      feedback.trackTask(task.id, id);
       const reports = await window.liveSession
         .analyzeTask(task.id, lastQuestionId)
         .catch(() => undefined);
@@ -203,6 +208,7 @@ export function useLiveSession(
         event?.type === 'session.output_transcript.delta'
       ) {
         if (!sessionStart || typeof event.delta !== 'string' || !event.delta) return;
+        feedback.waitForPause();
         const startMs = Number.isFinite(event.start_ms)
           ? event.start_ms
           : Date.now() - sessionStart;

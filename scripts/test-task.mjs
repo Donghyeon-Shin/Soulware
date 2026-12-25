@@ -4,7 +4,7 @@ import { createLiveTaskFeedback } from '../app/lib/liveTaskFeedback.ts';
 import { taskLabel } from '../app/lib/status/taskLabels.ts';
 import { getTaskContext, isTaskContext } from '../app/lib/transcript.ts';
 import { analyzeTask } from '../src/task/analyze.ts';
-import { startCodexTask } from '../src/task/codex.ts';
+import { codexReport, startCodexTask } from '../src/task/codex.ts';
 import { createTaskManager } from '../src/task/index.ts';
 
 const plan = { executor: 'codex', instruction: '다운로드 폴더에서 PDF 개수 조회' };
@@ -457,6 +457,119 @@ function mockFeedback() {
   );
   return { feedback, sent, logs };
 }
+
+test('Codex 결과는 대화가 잠잠해진 뒤 원래 위임에 한 번만 보내고 상세 내용은 로그에 남긴다', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { feedback, sent, logs } = mockFeedback();
+  const { manager, options } = codexSession();
+  const task = decide(manager, '다운로드 폴더 PDF 개수', 'new', null);
+  const summary = '다운로드 폴더에 PDF가 3개 있어요.';
+  const text = summary + '\r\n상세 파일 목록';
+  feedback.trackTask(task.id, task.delegationId);
+  options.onUpdate = feedback.onTaskUpdate;
+  const run = async (_, input, signal) => {
+    assert.match(input.instruction, /첫 줄/);
+    await input.askApproval({ kind: 'command', details: '조회 명령' }, signal);
+    return { status: 'completed', text };
+  };
+  const running = startCodexTask(manager, task, options, run, async () => 'accept');
+  feedback.send(task.delegationId, [codexReport(running)]);
+  await new Promise(setImmediate);
+  const report = codexReport(manager.get(task.id));
+  assert.equal(report.result, text);
+  feedback.onTaskUpdate(report);
+  t.mock.timers.tick(500);
+  feedback.waitForPause();
+  t.mock.timers.tick(500);
+  assert.equal(sent.length, 0);
+  t.mock.timers.tick(1000);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].type, 'session.commentary.append');
+  assert.equal(sent[0].delegation_id, task.delegationId);
+  assert.equal(sent[0].content, '작업 결과\n' + summary);
+  assert.equal(logs.length, 0);
+  feedback.handle({
+    type: 'session.commentary.appended',
+    client_event_id: sent[0].event_id,
+    start_ms: 3000,
+  });
+  assert.deepEqual(logs, ['작업 위임 #1 · 결과 안내 전달']);
+  assert.equal(feedback.latestQuestion(), undefined);
+});
+
+test('분석 응답보다 빠른 완료, 즉시 실패, 승인창 취소를 순서대로 한 번씩 전달한다', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { feedback, sent } = mockFeedback();
+  const first = { id: 'a', number: 1, selectedExecutor: 'codex' };
+  feedback.trackTask(first.id, 'live-a');
+  feedback.onTaskUpdate({ ...first, status: 'completed', result: '파일을 찾지 못했어요.' });
+  feedback.send('live-a', [{ ...first, status: 'running' }]);
+  feedback.trackTask('b', 'live-b');
+  feedback.send('live-b', [
+    {
+      id: 'b',
+      number: 2,
+      selectedExecutor: 'codex',
+      status: 'failed',
+      error: '다른 작업이 진행 중이에요.',
+    },
+  ]);
+  feedback.trackTask('c', 'live-c');
+  feedback.onTaskUpdate({ id: 'c', number: 3, selectedExecutor: 'codex', status: 'cancelled' });
+  for (let i = 0; i < 4; i++) t.mock.timers.tick(1000);
+  assert.deepEqual(
+    sent.map((event) => [event.delegation_id, event.content]),
+    [
+      ['live-a', '작업 결과\n파일을 찾지 못했어요.'],
+      ['live-b', '작업 실패\n다른 작업이 진행 중이에요.'],
+      ['live-c', '작업 취소 완료'],
+    ],
+  );
+});
+
+test('교체한 작업과 다른 세션의 결과를 무시하고 종료 시 대기 중인 안내도 지운다', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { feedback, sent } = mockFeedback();
+  const report = {
+    id: 'old',
+    number: 1,
+    selectedExecutor: 'codex',
+    status: 'completed',
+    result: '이전 결과',
+  };
+  feedback.trackTask('old', 'live-old');
+  feedback.send('live-new', [
+    { id: 'new', number: 2, status: 'running', selectedExecutor: 'codex' },
+    { ...report, status: 'cancelled', changedBy: { number: 2, intent: 'correct' } },
+  ]);
+  feedback.onTaskUpdate(report);
+  feedback.onTaskUpdate({ ...report, id: 'another-session' });
+  t.mock.timers.tick(1000);
+  feedback.trackTask('new', 'live-new');
+  feedback.onTaskUpdate({ ...report, id: 'new' });
+  feedback.stop();
+  feedback.onTaskUpdate({ ...report, id: 'new' });
+  t.mock.timers.tick(1000);
+  assert.equal(sent.length, 0);
+});
+
+test('긴 문장이나 코드 블록은 일부만 떼어 읽지 않고 로그를 안내한다', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { feedback, sent } = mockFeedback();
+  for (const [index, result] of ['긴 설명'.repeat(200), '```python\nprint(1)'].entries()) {
+    const id = String(index);
+    feedback.trackTask(id, 'live-' + id);
+    feedback.onTaskUpdate({
+      id,
+      number: index + 1,
+      selectedExecutor: 'codex',
+      status: 'completed',
+      result,
+    });
+    t.mock.timers.tick(1000);
+    assert.match(sent[index].content, /이벤트 로그/);
+  }
+});
 
 test('확인 질문은 Live 위임 ID로 보내고 서버가 받은 뒤에만 답변의 단서로 쓴다', () => {
   const { feedback, sent, logs } = mockFeedback();
