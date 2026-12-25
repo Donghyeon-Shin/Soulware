@@ -8,6 +8,7 @@ import {
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isExpression } from '../../app/lib/vrm/expression';
+import { createTaskManager } from '../task';
 import { createVrmWindow } from '../vrm';
 import { createLiveSession, openai } from './openai';
 
@@ -65,6 +66,8 @@ app.whenReady().then(() => {
   }
 
   let pendingSession: AbortController | undefined;
+  let taskManager: ReturnType<typeof createTaskManager> | undefined;
+
   ipc.handle('live:connect', async (event, sdp: unknown) => {
     if (
       !isAppFrame(event) ||
@@ -75,19 +78,39 @@ app.whenReady().then(() => {
       return { error: '잘못된 음성 연결 요청이에요.' };
     }
     if (pendingSession) return { error: '이미 연결 중이에요.' };
+    if (taskManager) return { error: '이미 연결된 라이브 세션이 있어요.' };
 
     pendingSession = new AbortController();
     try {
-      return await createLiveSession(sdp, pendingSession.signal);
+      const answer = await createLiveSession(sdp, pendingSession.signal);
+      if ('sdp' in answer && !pendingSession.signal.aborted) taskManager = createTaskManager();
+      return answer;
     } finally {
       pendingSession = undefined;
     }
   });
 
-  ipc.on('live:cancel', (event) => {
-    if (isAppFrame(event)) pendingSession?.abort();
+  // 라이브 세션별로 위임을 등록하고, 화면에는 등록 결과만 돌려줌
+  ipc.handle('task:register', (event, delegationId: unknown) => {
+    if (!isAppFrame(event) || !taskManager) return;
+    if (typeof delegationId !== 'string' || delegationId.length > 512 || !delegationId.trim()) {
+      return;
+    }
+
+    const task = taskManager.create(delegationId);
+    return { id: task.id, status: task.status };
   });
-  win.webContents.on('did-start-loading', () => pendingSession?.abort());
+
+  function disconnectLive() {
+    pendingSession?.abort();
+    taskManager = undefined;
+  }
+
+  ipc.on('live:disconnect', (event) => {
+    if (isAppFrame(event)) disconnectLive();
+  });
+  win.webContents.on('did-start-loading', disconnectLive);
+  win.webContents.on('render-process-gone', disconnectLive);
 
   // 현재 앱의 메인 화면에서 요청한 마이크만 허용한다.
   // 음성 권한 요청 확인
@@ -117,7 +140,7 @@ app.whenReady().then(() => {
   // 패널을 최소화해도 아바타는 유지하고, 패널을 닫을 때 함께 종료
   const avatar = createVrmWindow('desktop', win);
   win.once('closed', () => {
-    pendingSession?.abort();
+    disconnectLive();
     if (!avatar.isDestroyed()) avatar.close();
   });
 

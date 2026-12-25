@@ -32,8 +32,8 @@ export function useLiveSession(
     const events = peer.createDataChannel('oai-events'); // 데이터 통신 채널
     const expressions = createExpressionTracker();
     const delegationIds = new Set<string>();
+    let registeredCount = 0;
     let playback: ReturnType<typeof playResponse> | undefined;
-    let requestPending = false;
     let sessionStart = 0;
     let disposed = false;
     let timeout = window.setTimeout(() => finish('음성 연결 시간이 초과됐어요.'), 25_000);
@@ -71,13 +71,11 @@ export function useLiveSession(
       peer.close();
       stopSession.current = null;
 
-      // Main에서 아직 응답을 기다리는 요청만 중단한다.
-      if (requestPending) {
-        try {
-          window.liveSession.cancel();
-        } catch {
-          console.warn('세션 생성 취소 요청을 전달하지 못했어요.');
-        }
+      // 연결 중이면 요청을 취소하고, 연결된 세션이면 작업 목록을 정리
+      try {
+        window.liveSession.disconnect();
+      } catch {
+        console.warn('라이브 종료 요청을 전달하지 못했어요.');
       }
     }
 
@@ -90,7 +88,7 @@ export function useLiveSession(
     stopSession.current = () => {
       if (!sessionStart || events.readyState !== 'open') return finish();
 
-      // 서버의 종료 확인을 기다리는 동안에도 송신과 재생은 즉시 멈춤
+      // 서버의 종료 확인을 기다리는 동안에도 송신과 재생은 즉시 멈춤 (비동기 처리)
       track.enabled = false; // 마이크 끄기
       stopPlayback();
       setStatus('closing');
@@ -101,6 +99,23 @@ export function useLiveSession(
       }
       timeout = window.setTimeout(() => finish('서버의 종료 확인을 받지 못했어요.'), 15_000);
     };
+
+    async function registerTask(id: string, offsetMs: number) {
+      // Main의 응답을 기다리는 동안 같은 위임이 다시 와도 한 번만 등록
+      if (delegationIds.has(id)) return;
+      delegationIds.add(id);
+      const task = await window.liveSession.registerTask(id).catch(() => undefined);
+      if (disposed || !track.enabled) return;
+      if (!task) {
+        delegationIds.delete(id);
+        onEvent('작업 위임 등록 실패');
+        return;
+      }
+      registeredCount++;
+      onEvent(
+        `작업 위임 #${registeredCount} 등록 · 연결 후 ${(offsetMs / 1000).toFixed(1)}초 · ${task.status}`,
+      );
+    }
 
     events.onmessage = ({ data }) => {
       if (disposed) return;
@@ -131,18 +146,13 @@ export function useLiveSession(
         if (part.speaker === 'AI') playback?.addTranscript(part);
         onTranscript(part);
       } else if (event?.type === 'session.delegation.created') {
-        // 앱으로 온 위임만 세션별로 한 번씩 표시. 아직 작업은 실행하지 않음
         if (!sessionStart || !track.enabled) return;
         const { id, target } = event.delegation ?? {};
-        if (target !== 'client' || typeof id !== 'string' || !id || delegationIds.has(id)) return;
-        delegationIds.add(id);
+        if (target !== 'client' || typeof id !== 'string' || !id.trim()) return;
         const offsetMs = Number.isFinite(event.offset_ms)
           ? event.offset_ms
           : Date.now() - sessionStart;
-        // 작업 위임 요청 표시
-        onEvent(
-          `작업 위임 요청 #${delegationIds.size} · 연결 후 ${(offsetMs / 1000).toFixed(1)}초 · 미실행`,
-        );
+        void registerTask(id, offsetMs);
       } else if (event?.type === 'decision.event') {
         if (!sessionStart || !track.enabled) return;
         const expression = expressions.read(event); // 표정 분석
@@ -179,13 +189,11 @@ export function useLiveSession(
       if (!sdp) return disconnected();
 
       let answer;
-      requestPending = true;
       try {
         answer = await window.liveSession.connect(sdp);
       } catch {
         answer = { error: '세션 생성 요청을 전달하지 못했어요.' };
       }
-      requestPending = false;
       if (disposed) return;
       if ('error' in answer) return finish(answer.error);
       await peer.setRemoteDescription({ type: 'answer', sdp: answer.sdp }).catch(disconnected);
