@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Mic, Square } from 'lucide-react';
 import { Button } from '~/components/ui/button';
+import MicrophoneLevel from '~/components/ui/microphoneLevel';
 import Orb from '~/components/ui/orb';
 import { useMicrophone } from '~/hooks/useMicrophone';
 
@@ -20,7 +21,11 @@ export default function VoicePanel() {
   if (live) {
     state = mic.pending ? '마이크 연결 중' : running ? '마이크 켜짐' : '마이크 대기 중';
     action = mic.pending ? '취소' : running ? '마이크 끄기' : '라이브 시작';
-    detail = mic.error || '마이크 입력 활성화.';
+    detail =
+      mic.error ||
+      (mic.pending
+        ? '마이크 권한을 확인하고 있어요.'
+        : '마이크를 켜면 입력 음량을 확인할 수 있어요.');
   }
 
   return (
@@ -68,8 +73,9 @@ export default function VoicePanel() {
           <h1 id='state' className='text-2xl font-extrabold tracking-[-1.3px]' aria-live='polite'>
             {state}
           </h1>
+          {/* 마이크 입력 음량 표시 */}
           <p id='detail' className='text-sm tracking-[-0.35px] break-keep text-muted-foreground'>
-            {detail}
+            {mic.stream ? <MicrophoneLevel stream={mic.stream} /> : detail}
           </p>
         </div>
       </section>
