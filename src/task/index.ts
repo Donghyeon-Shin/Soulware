@@ -1,16 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import type { Task, TaskStatus, TaskUpdate } from './types';
 
-// 추후 요청 의도 분석에 사용할 모델 설정
-export const taskModelConfig = {
-  model: 'gpt-6.3-astra',
-  reasoning: { effort: 'medium' },
-} as const;
-
 // 현재 상태에서 이동할 수 있는 다음 상태
 const transitions: Record<TaskStatus, TaskStatus[]> = {
   pending: ['analyzing', 'cancelled'], // 요청 접수
-  analyzing: ['clarifying', 'awaitingApproval', 'running', 'completed', 'failed', 'cancelled'], // 의도 분석
+  analyzing: [
+    'analyzed',
+    'clarifying',
+    'awaitingApproval',
+    'running',
+    'completed',
+    'failed',
+    'cancelled',
+  ],
+  analyzed: ['clarifying', 'awaitingApproval', 'running', 'completed', 'failed', 'cancelled'],
   clarifying: ['analyzing', 'cancelled'], // 사용자에게 의도 재확인
   awaitingApproval: ['running', 'cancelled'], // 실행 승인 대기
   running: ['completed', 'failed', 'cancelled'], // 작업 진행
@@ -75,6 +78,7 @@ export function createTaskManager() {
     const updated: Task = Object.freeze({
       ...task,
       status: change.status,
+      analysis: change.status === 'analyzed' ? Object.freeze(change.analysis) : task.analysis,
       question: change.status === 'clarifying' ? change.question : undefined,
       executor: hasPlan ? change.executor : task.executor,
       instruction: hasPlan ? change.instruction : task.instruction,

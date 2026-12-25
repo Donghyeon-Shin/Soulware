@@ -8,9 +8,19 @@ type TaskDetailsProps = {
   onClose: () => void;
 };
 
+const intentLabels = {
+  new: '새 작업',
+  correct: '요청 정정',
+  clarify: '정보 보충',
+  cancel: '취소 요청',
+  status: '진행 확인',
+  capability: '가능 여부 확인',
+  unknown: '추가 확인 필요',
+};
+
 export default function TaskDetails({ task, onClose }: TaskDetailsProps) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const { originalRequest, recentConversation } = task;
+  const { originalRequest, recentConversation, analysis } = task;
 
   useLayoutEffect(() => {
     dialog.current?.showModal();
@@ -49,6 +59,23 @@ export default function TaskDetails({ task, onClose }: TaskDetailsProps) {
             <p className='rounded-lg bg-primary/8 px-3.5 py-3 text-sm leading-relaxed wrap-anywhere whitespace-pre-wrap text-foreground'>
               {originalRequest ?? '연결된 사용자 자막이 없어요.'}
             </p>
+          </section>
+          <section className='space-y-2 wrap-anywhere'>
+            <h3 className='flex items-center gap-2 font-semibold text-foreground'>
+              GPT 분석
+              {analysis && (
+                <span className='rounded-md bg-primary/10 px-2 py-0.5 text-xs text-primary'>
+                  {intentLabels[analysis.intent]}
+                  {analysis.targetTaskNumber && ` · 위임 #${analysis.targetTaskNumber}`}
+                </span>
+              )}
+            </h3>
+            {task.status === 'analyzing' && <p>요청과 이전 작업을 확인하고 있어요.</p>}
+            {task.status === 'cancelled' && <p>라이브가 종료되어 분석을 중단했어요.</p>}
+            {task.status === 'clarifying' && <p>요청 원문이 없어 분석을 건너뛰었어요.</p>}
+            {task.error && <p className='text-destructive'>{task.error}</p>}
+            {analysis && <p>{analysis.summary}</p>}
+            {analysis?.question && <p className='text-primary'>{analysis.question}</p>}
           </section>
           <section>
             <h3 className='mb-2 font-semibold text-foreground'>

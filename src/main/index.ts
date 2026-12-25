@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { isTaskContext } from '../../app/lib/transcript';
 import { isExpression } from '../../app/lib/vrm/expression';
 import { createTaskManager } from '../task';
+import { analyzeTask } from '../task/analyze';
 import { createVrmWindow } from '../vrm';
 import { createLiveSession, openai } from './openai';
 
@@ -68,6 +69,7 @@ app.whenReady().then(() => {
 
   let pendingSession: AbortController | undefined;
   let taskManager: ReturnType<typeof createTaskManager> | undefined;
+  let taskController = new AbortController();
 
   ipc.handle('live:connect', async (event, sdp: unknown) => {
     if (
@@ -113,8 +115,22 @@ app.whenReady().then(() => {
     return result;
   });
 
+  // 등록된 작업 ID만 받아 Main에 보관된 원문과 작업 목록을 분석한다.
+  ipc.handle('task:analyze', async (event, id: unknown) => {
+    if (!isAppFrame(event) || !openai || !taskManager || typeof id !== 'string') return;
+    const manager = taskManager;
+    const task = await analyzeTask(openai, manager, id, taskController.signal);
+    if (manager !== taskManager) return { status: 'cancelled' };
+    if (!task) return;
+    const { status, analysis, question, error } = task;
+    if (!app.isPackaged && devURL) return { status, analysis, question, error };
+    return { status };
+  });
+
   function disconnectLive() {
     pendingSession?.abort();
+    taskController.abort();
+    taskController = new AbortController();
     taskManager = undefined;
   }
 

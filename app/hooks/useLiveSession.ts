@@ -5,11 +5,14 @@ import { createExpressionTracker } from '~/lib/vrm/expression';
 import type { Task, TaskContext } from '../../src/task/types';
 
 export type TaskPreview = TaskContext &
-  Pick<Task, 'id' | 'status'> & {
+  Pick<Task, 'id' | 'status' | 'analysis' | 'question' | 'error'> & {
     title: string;
     elapsed: string;
   };
-export type LogEvent = (message: string, task?: TaskPreview) => void;
+export type LogEvent = (
+  message: string,
+  task?: { id: string; preview?: TaskPreview; update?: boolean },
+) => void;
 
 type Status = 'connecting' | 'connected' | 'closing';
 
@@ -46,6 +49,7 @@ export function useLiveSession(
     let playback: ReturnType<typeof playResponse> | undefined;
     let sessionStart = 0;
     let disposed = false;
+    let disconnectedMain = false;
     let timeout = window.setTimeout(() => finish('음성 연결 시간이 초과됐어요.'), 25_000);
     let disconnectTimeout: number | undefined;
 
@@ -71,6 +75,16 @@ export function useLiveSession(
       playback = undefined;
     }
 
+    function disconnectMain() {
+      if (disconnectedMain) return;
+      disconnectedMain = true;
+      try {
+        window.liveSession.disconnect();
+      } catch {
+        console.warn('라이브 종료 요청을 전달하지 못했어요.');
+      }
+    }
+
     function dispose() {
       if (disposed) return;
       disposed = true;
@@ -81,12 +95,7 @@ export function useLiveSession(
       peer.close();
       stopSession.current = null;
 
-      // 연결 중이면 요청을 취소하고, 연결된 세션이면 작업 목록을 정리
-      try {
-        window.liveSession.disconnect();
-      } catch {
-        console.warn('라이브 종료 요청을 전달하지 못했어요.');
-      }
+      disconnectMain();
     }
 
     function finish(message?: string) {
@@ -100,6 +109,7 @@ export function useLiveSession(
 
       // 서버의 종료 확인을 기다리는 동안에도 송신과 재생은 즉시 멈춤 (비동기 처리)
       track.enabled = false; // 마이크 끄기
+      disconnectMain(); // 서버의 종료 응답을 기다리지 않고 GPT 분석도 중단
       stopPlayback();
       setStatus('closing');
       try {
@@ -132,19 +142,25 @@ export function useLiveSession(
       }
       const title = `작업 위임 #${++registeredCount}`;
       const elapsed = `연결 후 ${(range.offsetMs / 1000).toFixed(1)}초`;
-      const request = context.originalRequest ? '원문 연결' : '원문 없음';
-      const summary = `${request} · 이전 대화 ${context.recentConversation.length}개`;
-      if (import.meta.env.DEV && task.debugContext) {
-        onEvent(`${title} 등록 · ${summary}`, {
-          ...task.debugContext,
-          id: task.id,
-          status: task.status,
-          title,
-          elapsed,
-        });
-      } else {
-        onEvent(`${title} 등록 · ${elapsed} · ${task.status} · ${summary}`);
-      }
+      const history = `이전 대화 ${context.recentConversation.length}개`;
+      const preview: TaskPreview | undefined =
+        import.meta.env.DEV && task.debugContext
+          ? { ...task.debugContext, id: task.id, status: 'analyzing', title, elapsed }
+          : undefined;
+      onEvent(`${title} 등록 · 분석 중 · ${history}`, { id: task.id, preview });
+
+      // 각 위임은 독립적으로 분석한다. 먼저 등록된 작업의 응답을 기다리지 않는다.
+      const result = await window.liveSession.analyzeTask(task.id).catch(() => undefined);
+      const report = result ?? { status: 'failed' as const, error: '분석 결과를 받지 못했어요.' };
+      let label = '분석 실패';
+      if (report.status === 'analyzed') label = '분석 완료';
+      if (report.status === 'clarifying') label = '원문 없음';
+      if (report.status === 'cancelled') label = '분석 취소';
+      onEvent(`${title} · ${label} · ${history}`, {
+        id: task.id,
+        preview: preview && { ...preview, ...report },
+        update: true,
+      });
     }
 
     events.onmessage = ({ data }) => {

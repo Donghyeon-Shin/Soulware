@@ -1,9 +1,111 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { getTaskContext, isTaskContext } from '../app/lib/transcript.ts';
+import { analyzeTask } from '../src/task/analyze.ts';
 import { createTaskManager } from '../src/task/index.ts';
 
 const plan = { executor: 'codex', instruction: '다운로드 폴더에서 PDF 개수 조회' };
+
+// 실제 결제 없이 Responses API 호출 인자와 처리 결과를 확인한다.
+const correction = {
+  intent: 'correct',
+  targetTaskNumber: 1,
+  summary: '수학의 리만 가설 검색',
+  question: null,
+};
+const response = (analysis) => ({ status: 'completed', output_text: JSON.stringify(analysis) });
+
+test('앞 작업이 분석 중이어도 새 정정을 처리하고, 동일한 작업은 한 번만 호출한다', async () => {
+  const manager = createTaskManager();
+  const first = manager.create('a', '이만가수 찾아줘');
+  const signal = new AbortController().signal;
+  const requests = [];
+  let finish;
+  const client = {
+    responses: {
+      create(body, options) {
+        requests.push({ body, options });
+        if (requests.length === 1)
+          return new Promise((resolve) => {
+            finish = resolve;
+          });
+        return response(correction);
+      },
+    },
+  };
+  const pending = analyzeTask(client, manager, first.id, signal);
+  assert.equal(await analyzeTask(client, manager, first.id, signal), undefined);
+  const second = manager.create('b', '가설이라고.', [{ speaker: '나', text: '아니, 수학의 리만' }]);
+  const result = await analyzeTask(client, manager, second.id, signal);
+  assert.equal(requests.length, 2);
+  const { body, options } = requests[1];
+  assert.equal(body.model, 'gpt-6.3-astra');
+  assert.equal(body.reasoning.effort, 'medium');
+  assert.equal(body.store, false);
+  assert.equal(body.text.format.strict, true);
+  assert.equal(options.maxRetries, 0);
+  assert.equal(options.signal, signal);
+  assert.deepEqual(JSON.parse(body.input), {
+    tasks: [{ number: 1, status: 'analyzing', request: first.originalRequest }],
+    originalRequest: second.originalRequest,
+    recentConversation: second.recentConversation,
+  });
+  assert.equal(result.status, 'analyzed');
+  assert.deepEqual(result.analysis, correction);
+  assert.equal(manager.get(first.id).status, 'analyzing');
+  finish(
+    response({
+      ...correction,
+      intent: 'unknown',
+      targetTaskNumber: null,
+      question: '수학 이야기야?',
+    }),
+  );
+  assert.equal((await pending).analysis.question, '수학 이야기야?');
+  assert.equal(manager.get(second.id), result);
+});
+
+test('요청 원문이 없으면 과금 없이 재확인이 필요하다고 표시한다', async () => {
+  const manager = createTaskManager();
+  const task = manager.create('a');
+  const result = await analyzeTask(null, manager, task.id, new AbortController().signal);
+  assert.equal(result.status, 'clarifying');
+  assert.ok(result.question);
+});
+
+test('분석 실패와 잘못된 응답은 실행으로 이어지지 않고 오류 원문을 남기지 않는다', async () => {
+  const manager = createTaskManager();
+  const signal = new AbortController().signal;
+  const replies = [
+    () => response(correction),
+    () => ({ status: 'incomplete', output_text: '' }),
+    () => ({ status: 'completed', output_text: 'not JSON' }),
+    () => {
+      throw Object.assign(new Error('sensitive'), { status: 429 });
+    },
+  ];
+  for (const [index, create] of replies.entries()) {
+    const task = manager.create(String(index), '조회');
+    const result = await analyzeTask({ responses: { create } }, manager, task.id, signal);
+    assert.equal(result.status, 'failed');
+    assert.doesNotMatch(result.error, /sensitive/);
+    assert.equal(result.analysis, undefined);
+  }
+});
+
+test('세션 종료와 작업 취소 이후 도착한 분석 결과는 버린다', async () => {
+  for (const stop of ['disconnect', 'cancel']) {
+    const manager = createTaskManager();
+    const controller = new AbortController();
+    const task = manager.create('a', '확인해 줘');
+    const create = async () => response({ ...correction, intent: 'new', targetTaskNumber: null });
+    const pending = analyzeTask({ responses: { create } }, manager, task.id, controller.signal);
+    if (stop === 'disconnect') controller.abort();
+    else manager.update(task.id, { status: 'cancelled' });
+    assert.equal(await pending, undefined);
+    assert.equal(manager.get(task.id).analysis, undefined);
+  }
+});
 
 function part(speaker, text, startMs) {
   return { speaker, text, sessionStart: 1, startMs, endMs: startMs + 100 };

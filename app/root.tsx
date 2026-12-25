@@ -18,7 +18,19 @@ function Root() {
   const previews = useRef(new Map<string, TaskPreview>());
   const [selected, setSelected] = useState<TaskPreview>();
   const addEvent = useCallback<LogEvent>((message, task) => {
-    if (task) previews.current.set(task.id, task);
+    const preview = task?.preview;
+    if (task?.update) {
+      // 분석 중 지운 내역은 복원하지 않는다.
+      if (preview && previews.current.has(task.id)) {
+        previews.current.set(task.id, preview);
+        setSelected((current) => (current?.id === task.id ? preview : current));
+      }
+      setEvents((previous) =>
+        previous.map((event) => (event.taskId === task.id ? { ...event, message } : event)),
+      );
+      return;
+    }
+    if (preview) previews.current.set(preview.id, preview);
     const entry = createEvent(message, task?.id);
     setEvents((previous) => [...previous, entry]);
   }, []);
