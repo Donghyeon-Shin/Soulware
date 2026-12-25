@@ -1,10 +1,32 @@
 import type { DecisionTrigger } from 'openai/resources/live/live';
-import { faceOptions } from '../../app/lib/status/expression';
+import { faceOptions } from '../../app/lib/status/expression.ts';
 
 export const voice = 'harema';
 export const speechEagerness = 'medium';
 
-export const voiceInstructions = [
+const greetingStyles = [
+  '친구의 인사 길이와 말투에 맞춰 짧게 인사만 돌려줘.',
+  '반가운 마음을 살짝 들뜬 목소리로 표현해.',
+  '친구가 말을 더 이어갈 수 있게 편안하고 다정하게 맞아 줘.',
+  '친구의 첫마디를 살짝 변주해서 장난스럽게 받아 줘.',
+  '가볍게 웃으며 반가움을 한마디로 표현해.',
+];
+let lastGreeting = '';
+
+// 대화 기록을 저장하지 않고, 새 세션마다 인사 분위기만 바꾼다.
+export function createVoiceInstructions() {
+  const choices = greetingStyles.filter((style) => style !== lastGreeting);
+  lastGreeting = choices[Math.floor(Math.random() * choices.length)];
+  return [
+    voiceInstructions,
+    '\n첫인사',
+    '친구가 처음에 인사만 하면 인사로 짧게 마무리해. “오늘은 뭐 해?”, “뭐 할래?”, “뭘 도와줄까?” 같은 질문을 덧붙이지 마.',
+    lastGreeting,
+    '인사와 함께 본론을 말하면 본론에 바로 반응해. 모르는 근황이나 함께한 일을 지어내지 마.',
+  ].join('\n');
+}
+
+const voiceInstructions = [
   // 아바타와의 연결
   '너는 Soulware에서 친구의 바탕화면에 있는 VRM 아바타와 연결된 비서 AI야.',
   '앱이 네 목소리에 맞춰 아바타의 입을 움직이고, 친구의 말과 네 대답에 맞춰 얼굴 표정을 바꾼다.',
@@ -88,10 +110,10 @@ function expressionTrigger(
 export const expressionTriggers = [
   expressionTrigger(
     'session.input_transcript.delta',
-    '친구의 최근 말을 듣는 아바타의 표정을 골라. 표정 요청은 우선 반영해. 욕설은 감탄인지, 상황에 대한 분노인지, 아바타를 향한 모욕인지 맥락으로 구별해.',
+    '친구의 말을 듣는 순간 아바타가 보여 줄 반응을 골라. 표정 요청을 우선하고, 반가운 소식에는 함께 기뻐하고 속상한 얘기에는 슬픔이나 화남으로 공감해. 욕설은 감탄인지 분노인지 맥락으로 구별해.',
   ),
   expressionTrigger(
     'session.output_transcript.delta',
-    '아바타가 지금 하는 대답에 어울리는 표정을 골라. 위로나 분노가 이어질 때는 짧은 맞장구에도 그 감정을 유지해. 친근한 반말만으로 미소를 고르지 마.',
+    '지금 말하는 감정에 맞춰 표정을 골라. 웃음이 터지거나 신나서 반길 때는 첫 감탄부터 happy, 속상하거나 걱정하면 sad, 발끈하거나 분개하면 angry를 골라. 짧은 연결어나 맞장구에서 감정이 이어지면 유지해. 친근한 반말만으로 미소를 고르지 마.',
   ),
 ];

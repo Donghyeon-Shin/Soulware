@@ -7,6 +7,7 @@ import {
 } from 'electron';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { getTaskPose } from '../../app/lib/status/avatar';
 import { defaultExpression, isExpression } from '../../app/lib/status/expression';
 import { isTaskContext } from '../../app/lib/transcript';
 import { checkCodexLogin } from '../codex';
@@ -114,6 +115,16 @@ app.whenReady().then(() => {
   let pendingSession: AbortController | undefined;
   let taskManager: ReturnType<typeof createTaskManager> | undefined;
   let taskController = new AbortController();
+  let poseUpdate: NodeJS.Immediate | undefined;
+
+  // 분석 완료와 실행 시작처럼 연달아 바뀌는 상태는 최종 자세만 한 번 전달한다.
+  function scheduleTaskPose() {
+    poseUpdate ??= setImmediate(() => {
+      poseUpdate = undefined;
+      if (avatar.isDestroyed()) return;
+      avatar.webContents.send('vrm:pose', getTaskPose(taskManager?.list() ?? []));
+    });
+  }
 
   ipc.handle('live:connect', async (event, sdp: unknown) => {
     if (
@@ -130,7 +141,9 @@ app.whenReady().then(() => {
     pendingSession = new AbortController();
     try {
       const answer = await createLiveSession(sdp, pendingSession.signal);
-      if ('sdp' in answer && !pendingSession.signal.aborted) taskManager = createTaskManager();
+      if ('sdp' in answer && !pendingSession.signal.aborted) {
+        taskManager = createTaskManager(scheduleTaskPose);
+      }
       return answer;
     } finally {
       pendingSession = undefined;
@@ -212,6 +225,7 @@ app.whenReady().then(() => {
     taskController.abort();
     taskController = new AbortController();
     taskManager = undefined;
+    scheduleTaskPose();
   }
 
   ipc.on('live:disconnect', (event) => {
@@ -247,6 +261,7 @@ app.whenReady().then(() => {
 
   // 패널을 최소화해도 아바타는 유지하고, 패널을 닫을 때 함께 종료
   const avatar = createVrmWindow('desktop', win);
+  avatar.webContents.on('did-finish-load', scheduleTaskPose);
   win.once('closed', () => {
     disconnectLive();
     if (!avatar.isDestroyed()) avatar.close();

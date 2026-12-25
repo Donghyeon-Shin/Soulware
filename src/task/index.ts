@@ -23,7 +23,7 @@ const transitions: Record<TaskStatus, TaskStatus[]> = {
   cancelled: [], // 취소
 };
 
-export function createTaskManager() {
+export function createTaskManager(onStatusChange?: () => void) {
   const tasks = new Map<string, Task>();
   const controllers = new Map<string, AbortController>();
 
@@ -102,6 +102,7 @@ export function createTaskManager() {
       controllers.delete(id);
       if (change.status === 'cancelled') controller?.abort();
     }
+    onStatusChange?.();
     return updated;
   }
 

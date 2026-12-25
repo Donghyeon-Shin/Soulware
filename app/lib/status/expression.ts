@@ -41,13 +41,41 @@ export function isExpression(value: unknown): value is Expression {
 export function createExpressionTracker() {
   type TranscriptType = DecisionTrigger['event_type'];
   const pending: { id: string; type: TranscriptType; time: number }[] = [];
+  let outputTail = '';
+  let lastOutputAt = -Infinity;
+  let holdUntil = 0;
 
-  function remember(id: string, type: TranscriptType) {
+  // 중립이나 미소가 잠깐 섞여도 표정을 유지한다. 다른 강한 감정으로는 바로 전환한다.
+  function react(expression: Expression, now: number) {
+    if (now < holdUntil && (expression === 'neutral' || expression === 'relaxed')) return;
+    if (expression !== 'neutral') holdUntil = now + (expression === 'relaxed' ? 450 : 800);
+    return expression;
+  }
+
+  function remember(id: string, type: TranscriptType, text: string) {
     if (typeof id !== 'string' || !id) return;
-    // 화자가 바뀌면 이전 화자의 늦은 반응은 건너뛰도록 설정
-    if (pending.at(-1)?.type !== type) pending.length = 0;
-    pending.push({ id, type, time: performance.now() });
+    const now = performance.now();
+    const output = type === 'session.output_transcript.delta';
+    // 끼어들면 이전 AI 반응은 버리고, 답변을 시작할 때는 방금 들은 말의 반응을 살린다.
+    if (!output && pending.at(-1)?.type !== type) pending.length = 0;
+    pending.push({ id, type, time: now });
     if (pending.length > 32) pending.shift();
+
+    // 웃음이 두 자막에 나뉘어도 AI가 실제로 웃는 대목은 판단 결과를 기다리지 않는다.
+    if (!output) {
+      outputTail = '';
+      return;
+    }
+    const phrase = (now - lastOutputAt < 500 ? outputTail : '') + text;
+    lastOutputAt = now;
+    outputTail = phrase.slice(-3);
+    const laughter =
+      /[ㅋㅎ]{2,}|(?:^|[\s!?,.~…])(?:[아푸]?하하+|헤헤+|히히+|하핫|헤헷)(?![가-힣])|😂|🤣/u;
+    if (laughter.test(phrase)) {
+      outputTail = '';
+      pending.splice(0, pending.length - 1);
+      return react('happy', now);
+    }
   }
 
   function read(event: DecisionEvent) {
@@ -60,11 +88,12 @@ export function createExpressionTracker() {
     // 이번 결과까지의 자막을 비우고 2초 넘게 늦은 표정은 무시
     const source = pending[index];
     pending.splice(0, index + 1);
-    if (performance.now() - source.time > 2000) return;
+    const now = performance.now();
+    if (now - source.time > 2000) return;
     const answers = event.event.decision?.answers;
     if (!Array.isArray(answers)) return;
     const result = answers.find((answer) => answer?.name === 'expression');
-    if (result?.type === 'choice' && isExpression(result.choice)) return result.choice;
+    if (result?.type === 'choice' && isExpression(result.choice)) return react(result.choice, now);
   }
 
   return { remember, read };

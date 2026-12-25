@@ -221,7 +221,8 @@ export function useLiveSession(
         };
         taskParts.push(part);
         if (taskParts.length > 512) taskParts.shift();
-        expressions.remember(event.event_id, event.type);
+        const reaction = expressions.remember(event.event_id, event.type, part.text);
+        if (track.enabled && reaction) window.liveSession.setExpression(reaction);
         if (part.speaker === 'AI') playback?.addTranscript(part);
         onTranscript(part);
       } else if (event?.type === 'session.delegation.created') {

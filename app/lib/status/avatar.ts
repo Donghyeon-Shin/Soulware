@@ -1,5 +1,6 @@
+import type { Task } from '../../../src/task/types';
 import type { Mouth } from '../vrm/lipSync';
-import { defaultExpression, type Expression } from './expression';
+import { defaultExpression, type Expression } from './expression.ts';
 
 export const poseOptions = [
   { name: 'thinking', label: '고민하기' },
@@ -24,3 +25,10 @@ export const initialPose: PoseState = {
   expression: defaultExpression,
   speaking: false,
 };
+
+// 새 요청을 분석하는 동안에도 이미 실행 중인 작업의 타이핑을 유지한다.
+export function getTaskPose(tasks: readonly Task[]): PoseState['pose'] {
+  if (tasks.some((task) => task.status === 'running' && task.executor === 'codex')) return 'focus';
+  if (tasks.some((task) => task.status === 'analyzing')) return 'thinking';
+  return 'idle';
+}

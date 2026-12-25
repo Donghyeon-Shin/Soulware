@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createLiveTaskFeedback } from '../app/lib/liveTaskFeedback.ts';
+import { getTaskPose } from '../app/lib/status/avatar.ts';
 import { taskLabel } from '../app/lib/status/taskLabels.ts';
 import { getTaskContext, isTaskContext } from '../app/lib/transcript.ts';
 import { analyzeTask } from '../src/task/analyze.ts';
@@ -165,6 +166,51 @@ function codexSession() {
   };
   return { manager: createTaskManager(), session, options, reports };
 }
+
+test('분석 중에는 고민하고 Codex 실행 중에만 타이핑한다. 승인 대기와 종료 시에는 쉰다', () => {
+  let pose = 'idle';
+  const manager = createTaskManager(() => {
+    pose = getTaskPose(manager.list());
+  });
+  const signal = new AbortController().signal;
+  const task = manager.create('a', plan.instruction);
+  manager.startAnalysis(task.id, signal);
+  assert.equal(pose, 'thinking');
+  manager.applyAnalysis(task.id, {
+    ...correction,
+    intent: 'new',
+    targetTaskNumber: null,
+    executor: 'codex',
+    summary: plan.instruction,
+  });
+  assert.equal(pose, 'idle');
+  manager.startExecution(task.id, signal);
+  assert.equal(pose, 'focus');
+  manager.update(task.id, { status: 'awaitingApproval', ...plan });
+  assert.equal(pose, 'idle');
+  manager.update(task.id, { status: 'running', ...plan });
+  assert.equal(pose, 'focus');
+  manager.update(task.id, { status: 'cancelled' });
+  assert.equal(pose, 'idle');
+});
+
+test('새 요청을 분석해도 실행 중인 Codex에 집중하고, 실행이 먼저 끝나면 남은 분석을 따라간다', () => {
+  const manager = createTaskManager();
+  const signal = new AbortController().signal;
+  const pose = () => getTaskPose(manager.list());
+  const task = decide(manager, plan.instruction, 'new', null);
+  manager.startExecution(task.id, signal);
+  const next = manager.create('b', '다른 파일도 확인해 줘');
+  manager.startAnalysis(next.id, signal);
+  assert.equal(pose(), 'focus');
+  decide(manager, '지금 뭐 해?', 'status', task.number);
+  assert.equal(pose(), 'focus');
+  manager.update(task.id, { status: 'completed', result: 'PDF 2개' });
+  assert.equal(pose(), 'thinking');
+  manager.update(next.id, { status: 'clarifying', question: '어떤 파일이야?' });
+  assert.equal(pose(), 'idle');
+  assert.equal(getTaskPose([{ ...task, executor: 'llm', status: 'running' }]), 'idle');
+});
 
 test('분석한 Codex 요청을 한 번 실행하고 같은 위임에 최종 답을 저장한다', async (t) => {
   const { manager, options, reports } = codexSession();

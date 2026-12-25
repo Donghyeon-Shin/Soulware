@@ -10,6 +10,7 @@
     "test:codex": "node --experimental-strip-types scripts/test-codex.mjs",
     "test:codex:connection": "node --experimental-strip-types --test scripts/test-codex-connection.mjs",
     "test:task": "node --experimental-strip-types --test scripts/test-task.mjs",
+    "test:voice": "node --experimental-strip-types --test scripts/test-voice.mjs",
     "check": "tsc --noEmit",
     "format": "prettier --write app src electron.vite.config.ts",
     "format:check": "prettier --check app src electron.vite.config.ts",
