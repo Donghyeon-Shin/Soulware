@@ -7,6 +7,7 @@ import {
 } from 'electron';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { isTaskContext } from '../../app/lib/transcript';
 import { isExpression } from '../../app/lib/vrm/expression';
 import { createTaskManager } from '../task';
 import { createVrmWindow } from '../vrm';
@@ -91,13 +92,18 @@ app.whenReady().then(() => {
   });
 
   // 라이브 세션별로 위임을 등록하고, 화면에는 등록 결과만 돌려줌
-  ipc.handle('task:register', (event, delegationId: unknown) => {
-    if (!isAppFrame(event) || !taskManager) return;
+  ipc.handle('task:register', (event, delegationId: unknown, context: unknown) => {
+    if (!isAppFrame(event) || !taskManager || !isTaskContext(context)) return;
     if (typeof delegationId !== 'string' || delegationId.length > 512 || !delegationId.trim()) {
       return;
     }
 
-    const task = taskManager.create(delegationId);
+    // 작업 생성
+    const task = taskManager.create(
+      delegationId,
+      context.originalRequest,
+      context.recentConversation, // 최근 대화 내역
+    );
     return { id: task.id, status: task.status };
   });
 

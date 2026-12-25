@@ -11,15 +11,20 @@ export type TaskUpdate =
 
 export type TaskStatus = 'pending' | TaskUpdate['status'];
 
+export type ConversationLine = Readonly<{ speaker: '나' | 'AI'; text: string }>;
+
 export type Task = Readonly<{
   id: string;
   delegationId: string;
   createdAt: number;
   status: TaskStatus;
-  originalRequest?: string; // GPT-Live 위임 이벤트에는 요청 원문이 없기 때문에 Live의 Response Text 활용
+  originalRequest?: string; // 위임 시점의 사용자 음성 자막
+  recentConversation: readonly ConversationLine[]; // 요청 직전의 대화
   instruction?: string;
   executor?: TaskExecutor;
   question?: string;
   result?: string;
   error?: string;
 }>;
+
+export type TaskContext = Pick<Task, 'originalRequest' | 'recentConversation'>;

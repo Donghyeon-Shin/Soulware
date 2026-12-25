@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { Expression } from '../../app/lib/vrm/expression';
 import type { Mouth } from '../../app/lib/vrm/lipSync';
-import type { Task } from '../task/types';
+import type { Task, TaskContext } from '../task/types';
 import type { LiveAnswer } from './openai';
 
 const windowControls = {
@@ -21,8 +21,11 @@ const liveSession = {
   connect: (sdp: string): Promise<LiveAnswer> => ipcRenderer.invoke('live:connect', sdp),
   disconnect: () => ipcRenderer.send('live:disconnect'),
   // 작업 등록
-  registerTask: (delegationId: string): Promise<Pick<Task, 'id' | 'status'> | undefined> =>
-    ipcRenderer.invoke('task:register', delegationId),
+  registerTask: (
+    delegationId: string,
+    context: TaskContext,
+  ): Promise<Pick<Task, 'id' | 'status'> | undefined> =>
+    ipcRenderer.invoke('task:register', delegationId, context),
   // 입 모양
   setMouth: (mouth: Mouth | null) => ipcRenderer.send('live:mouth', mouth),
   // 표정

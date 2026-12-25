@@ -26,7 +26,11 @@ export function createTaskManager() {
     return Array.from(tasks.values()); // 모든 작업 목록 반환
   }
 
-  function create(delegationId: string, originalRequest?: string): Task {
+  function create(
+    delegationId: string,
+    originalRequest?: string,
+    recentConversation: Task['recentConversation'] = [],
+  ): Task {
     if (!delegationId.trim()) throw new Error('위임 ID가 필요해요.');
 
     // 같은 위임 이벤트가 다시 도착해도 기존 작업을 유지한다.
@@ -38,6 +42,9 @@ export function createTaskManager() {
       id: randomUUID(),
       delegationId, // 위임 ID
       originalRequest,
+      recentConversation: Object.freeze(
+        recentConversation.map(({ speaker, text }) => Object.freeze({ speaker, text })),
+      ),
       createdAt: Date.now(),
       status: 'pending',
     });

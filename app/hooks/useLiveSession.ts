@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { playResponse } from '~/lib/livePlayback';
-import type { TranscriptLine } from '~/lib/transcript';
+import { getTaskContext, type TranscriptLine } from '~/lib/transcript';
 import { createExpressionTracker } from '~/lib/vrm/expression';
 
 type Status = 'connecting' | 'connected' | 'closing';
@@ -31,7 +31,9 @@ export function useLiveSession(
     peer.addTrack(track, stream);
     const events = peer.createDataChannel('oai-events'); // 데이터 통신 채널
     const expressions = createExpressionTracker();
-    const delegationIds = new Set<string>();
+    const taskParts: TranscriptLine[] = [];
+    const delegations = new Map<string, { afterMs: number; offsetMs: number; failed: boolean }>();
+    let lastDelegationMs = -1;
     let registeredCount = 0;
     let playback: ReturnType<typeof playResponse> | undefined;
     let sessionStart = 0;
@@ -101,19 +103,30 @@ export function useLiveSession(
     };
 
     async function registerTask(id: string, offsetMs: number) {
-      // Main의 응답을 기다리는 동안 같은 위임이 다시 와도 한 번만 등록
-      if (delegationIds.has(id)) return;
-      delegationIds.add(id);
-      const task = await window.liveSession.registerTask(id).catch(() => undefined);
+      // 같은 위임은 한 번만 등록하고, 실패한 위임은 원래 시각으로 재시도한다.
+      const existing = delegations.get(id);
+      if (existing && !existing.failed) return;
+      const range = existing ?? { afterMs: lastDelegationMs, offsetMs, failed: false };
+      range.failed = false;
+      delegations.set(id, range);
+      lastDelegationMs = Math.max(lastDelegationMs, range.offsetMs);
+
+      // 위임 이벤트보다 늦게 도착하는 마지막 자막 조각을 잠시 기다린다.
+      await new Promise((resolve) => window.setTimeout(resolve, 400));
+      if (disposed || !track.enabled) return;
+      const context = getTaskContext(taskParts, range.afterMs, range.offsetMs);
+      const task = await window.liveSession.registerTask(id, context).catch(() => undefined);
       if (disposed || !track.enabled) return;
       if (!task) {
-        delegationIds.delete(id);
+        range.failed = true;
         onEvent('작업 위임 등록 실패');
         return;
       }
       registeredCount++;
+      const seconds = (range.offsetMs / 1000).toFixed(1);
+      const request = context.originalRequest ? '원문 연결' : '원문 없음';
       onEvent(
-        `작업 위임 #${registeredCount} 등록 · 연결 후 ${(offsetMs / 1000).toFixed(1)}초 · ${task.status}`,
+        `작업 위임 #${registeredCount} 등록 · 연결 후 ${seconds}초 · ${task.status} · ${request} · 이전 대화 ${context.recentConversation.length}개`,
       );
     }
 
@@ -134,14 +147,18 @@ export function useLiveSession(
         event?.type === 'session.output_transcript.delta'
       ) {
         if (!sessionStart || typeof event.delta !== 'string' || !event.delta) return;
-        const startMs = event.start_ms ?? Date.now() - sessionStart;
+        const startMs = Number.isFinite(event.start_ms)
+          ? event.start_ms
+          : Date.now() - sessionStart;
         const part: TranscriptLine = {
           speaker: event.type === 'session.input_transcript.delta' ? '나' : 'AI',
           text: event.delta,
           sessionStart,
           startMs,
-          endMs: event.end_ms ?? startMs,
+          endMs: Number.isFinite(event.end_ms) ? event.end_ms : startMs,
         };
+        taskParts.push(part);
+        if (taskParts.length > 512) taskParts.shift();
         expressions.remember(event.event_id, event.type);
         if (part.speaker === 'AI') playback?.addTranscript(part);
         onTranscript(part);
