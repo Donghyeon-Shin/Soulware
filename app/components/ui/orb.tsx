@@ -13,6 +13,11 @@ export default function Orb() {
 
 function animateOrb(canvas: HTMLCanvasElement) {
   const ctx = canvas.getContext('2d')!;
+  const theme = getComputedStyle(canvas);
+  const ink = ctx.createLinearGradient(-0.45, -0.9, 0.5, 0.85);
+  ink.addColorStop(0, theme.getPropertyValue('--orb-highlight'));
+  ink.addColorStop(0.45, theme.getPropertyValue('--primary'));
+  ink.addColorStop(1, theme.getPropertyValue('--orb-shadow'));
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const tau = 2 * Math.PI;
   let last = 0;
@@ -36,20 +41,8 @@ function animateOrb(canvas: HTMLCanvasElement) {
     if (!radius) return;
     ctx.setTransform(radius, 0, 0, radius, width / 2, height / 2);
     ctx.clearRect(-width, -height, width * 2, height * 2);
-    const glow = ctx.createRadialGradient(0, 0, 0.2, 0, 0, 1.26);
-    glow.addColorStop(0, '#10182d');
-    glow.addColorStop(0.68, '#28609c66');
-    glow.addColorStop(1, '#356da000');
-    ctx.fillStyle = glow;
-    ctx.fillRect(-1.3, -1.3, 2.6, 2.6);
-    const ink = ctx.createLinearGradient(-0.45, -0.9, 0.5, 0.85);
-    ink.addColorStop(0, '#81ffcb');
-    ink.addColorStop(0.4, '#51dbff');
-    ink.addColorStop(0.75, '#6485ff');
-    ink.addColorStop(1, '#b392ff');
     ctx.strokeStyle = ink;
     ctx.fillStyle = ink;
-    ctx.globalCompositeOperation = 'lighter';
     ctx.lineWidth = 0.0065;
     const pulse = 0.035 * Math.sin(time * 3);
     for (let i = 0; i < 54; i++) {
@@ -63,7 +56,7 @@ function animateOrb(canvas: HTMLCanvasElement) {
           r * Math.sin(b) * (0.83 + pulse + 0.19 * Math.cos(a)) + 0.19 * Math.sin(a + time + 2 * b);
         ctx.lineTo(x, y);
       }
-      ctx.globalAlpha = 0.28 + 0.15 * Math.cos(a + time);
+      ctx.globalAlpha = 0.42 + 0.22 * Math.cos(a + time);
       ctx.stroke();
     }
     for (let i = 0; i < 220; i++) {
@@ -72,7 +65,6 @@ function animateOrb(canvas: HTMLCanvasElement) {
       ctx.globalAlpha = 0.35 + 0.33 * Math.sin(i + time);
       ctx.fillRect(r * Math.cos(angle), r * Math.sin(angle), 0.011, 0.011);
     }
-    ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1;
   }
   let frame = requestAnimationFrame(draw);

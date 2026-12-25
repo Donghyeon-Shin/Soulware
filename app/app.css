@@ -1,23 +1,54 @@
 @import 'tailwindcss' source('./');
 
-@theme {
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
   --font-sans: 'Segoe UI', 'Malgun Gothic', sans-serif;
   --font-mono: Consolas, monospace;
-  --color-surface: #101217;
-  --color-mint: #7af2d2;
-  --color-muted: #9ca5b7;
-  --color-line: #ffffff15;
-  --color-primary: var(--color-mint);
-  --color-primary-foreground: #0b2926;
-  --color-ring: var(--color-mint);
-  --color-accent: #ffffff0e;
-  --color-accent-foreground: #fff;
-  --background-image-ambient: radial-gradient(ellipse at 50% 34%, #1b2835, transparent 52%);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+}
+
+.dark {
+  --background: var(--color-neutral-950);
+  --foreground: var(--color-neutral-50);
+  --card: var(--color-neutral-900);
+  --card-foreground: var(--foreground);
+  --primary: oklch(0.8 0.085 170);
+  --primary-foreground: var(--color-teal-950);
+  --secondary: var(--color-neutral-800);
+  --secondary-foreground: var(--foreground);
+  --muted: var(--color-neutral-800);
+  --muted-foreground: var(--color-neutral-400);
+  --accent: var(--color-neutral-800);
+  --accent-foreground: var(--foreground);
+  --destructive: oklch(0.76 0.115 22);
+  --destructive-foreground: var(--color-red-950);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: var(--primary);
+  --orb-highlight: color-mix(in oklab, var(--primary), var(--foreground) 55%);
+  --orb-shadow: oklch(0.56 0.07 215);
 }
 
 @layer base {
   html {
-    @apply scheme-dark bg-surface font-sans text-[#f3f6ff];
+    @apply scheme-dark bg-background font-sans text-foreground;
   }
 
   body {
@@ -25,9 +56,9 @@
   }
 
   button {
-    @apply inline-flex cursor-pointer items-center justify-center gap-2 text-muted transition-colors;
-    @apply hover:text-white disabled:cursor-default disabled:opacity-62;
-    @apply focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-mint;
+    @apply inline-flex cursor-pointer items-center justify-center gap-2 text-muted-foreground transition-colors;
+    @apply hover:text-foreground disabled:cursor-default disabled:opacity-62;
+    @apply focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring;
     -webkit-app-region: no-drag;
   }
 
@@ -41,21 +72,21 @@
 @layer components {
   .mode-button {
     @apply h-[27px] w-16.5 rounded-[7px] text-[12px] font-semibold;
-    @apply aria-pressed:bg-[#2b323e] aria-pressed:text-[#f3f5fb] aria-pressed:shadow-[inset_0_1px_#ffffff0f];
+    @apply aria-pressed:bg-secondary aria-pressed:text-secondary-foreground;
   }
 
   .history-tab {
-    @apply h-full text-[13px] font-semibold aria-pressed:text-mint aria-pressed:shadow-[0_2px_var(--color-mint)];
+    @apply h-full text-[13px] font-semibold aria-pressed:text-primary aria-pressed:shadow-[0_2px_currentColor];
   }
 
   .entries {
-    @apply select-text overflow-y-auto py-[13px] text-[13px] leading-[1.62] text-[#c2c9d6];
-    scrollbar-color: #353948 transparent;
+    @apply select-text overflow-y-auto py-[13px] text-[13px] leading-[1.62] text-card-foreground/80;
+    scrollbar-color: var(--input) transparent;
     scrollbar-width: thin;
   }
 
   .entries:empty::after {
-    @apply text-muted;
+    @apply text-muted-foreground;
     content: attr(data-empty);
   }
 }

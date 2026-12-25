@@ -9,7 +9,7 @@ app.whenReady().then(() => {
     minHeight: 610,
     title: 'Soulware',
     frame: false,
-    backgroundColor: '#101217',
+    backgroundColor: '#0a0a0a',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: true,

@@ -8,10 +8,10 @@ export default function DebugPanel() {
 
   return (
     <section
-      className='grid grid-rows-[49px_1fr] border-t border-line bg-[#0c0e13] px-6.5'
+      className='grid grid-rows-[49px_1fr] border-t border-border bg-card px-6.5 text-card-foreground'
       aria-label='디버그 패널'
     >
-      <nav className='flex items-center gap-6 border-b border-line'>
+      <nav className='flex items-center gap-6 border-b border-border'>
         <button
           id='events'
           className='history-tab'
