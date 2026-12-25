@@ -25,17 +25,37 @@ export function useLiveSession(
     const [track] = stream.getAudioTracks();
     peer.addTrack(track, stream);
     const events = peer.createDataChannel('oai-events'); // 데이터 통신 채널
+    const audio = new Audio();
     let requestPending = false;
     let started = false;
     let disposed = false;
     let timeout = window.setTimeout(() => finish('음성 연결 시간이 초과됐어요.'), 25_000);
     let disconnectTimeout: number | undefined;
 
+    // GPT-Live에서 받은 음성 트랙 스피커로 재생
+    peer.ontrack = ({ track: remoteTrack }) => {
+      if (remoteTrack.kind !== 'audio') return;
+      const responseStream = new MediaStream([remoteTrack]);
+      audio.srcObject = responseStream;
+      void audio.play().catch(() => {
+        // 종료하거나 트랙이 바뀌면서 중단된 재생은 무시
+        if (audio.srcObject !== responseStream) return;
+        finish('GPT-Live 응답을 재생할 수 없어요. 오디오 출력 설정을 확인해 주세요.');
+      });
+    };
+
+    function stopPlayback() {
+      peer.ontrack = null;
+      audio.pause();
+      audio.srcObject = null;
+    }
+
     function dispose() {
       if (disposed) return;
       disposed = true;
       window.clearTimeout(timeout);
       window.clearTimeout(disconnectTimeout);
+      stopPlayback();
       events.close();
       peer.close();
       stopSession.current = null;
@@ -59,8 +79,9 @@ export function useLiveSession(
     stopSession.current = () => {
       if (!started || events.readyState !== 'open') return finish();
 
-      // 종료 확인을 기다리는 동안 추가 음성을 보내지 않음
+      // 서버의 종료 확인을 기다리는 동안에도 송신과 재생은 즉시 멈춘다.
       track.enabled = false;
+      stopPlayback();
       setStatus('closing');
       try {
         events.send(JSON.stringify({ type: 'session.close' }));

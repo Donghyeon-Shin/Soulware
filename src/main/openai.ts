@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseEnv } from 'node:util';
 import OpenAI from 'openai';
+import { speechEagerness, voice, voiceInstructions } from './voice';
 
 function readApiKey() {
   const key = process.env.OPENAI_API_KEY?.trim();
@@ -36,7 +37,9 @@ export async function createLiveSession(sdp: string, signal: AbortSignal): Promi
       {
         session: {
           model: 'gpt-live-1.2',
-          audio: { output: { voice: 'sandeul' } },
+          audio: { output: { voice } },
+          speech_eagerness: speechEagerness,
+          instructions: voiceInstructions,
           store: false,
         },
         transport: { type: 'webrtc', sdp },
