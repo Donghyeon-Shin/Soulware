@@ -38,6 +38,7 @@ function VrmViewer() {
     let observer: ResizeObserver | undefined;
     let avatar: VRM | undefined;
     let frame = 0;
+    let timer = 0;
 
     async function showModel() {
       const loader = new GLTFLoader();
@@ -53,6 +54,9 @@ function VrmViewer() {
       separateMouthShapes(vrm);
       // 얼굴의 수백 개 셰이프키를 VRM 표정 단위로 합쳐 GPU 사용량을 줄임
       VRMUtils.combineMorphs(vrm);
+      // 메시별로 쓰지 않는 정점을 빼고, 같은 뼈의 변환은 한 번만 계산
+      VRMUtils.removeUnnecessaryVertices(vrm.scene);
+      VRMUtils.combineSkeletons(vrm.scene);
       const light = new THREE.DirectionalLight(0xffffff, 1.4);
       light.position.set(1, 2, 3);
       scene.add(vrm.scene, light, new THREE.AmbientLight(0xffffff, 0.85));
@@ -125,26 +129,51 @@ function VrmViewer() {
 
       const start = performance.now();
       let lastFrame = start;
-      function animate(now: number) {
+      let nextFrame = start;
+      let lastActive = start;
+      let lastCursor = window.vrmCursor.getPosition();
+      let lastPreview = readPreview();
+
+      function requestFrame() {
         frame = requestAnimationFrame(animate);
-        if (now - lastFrame < 1000 / 30) return;
+      }
+
+      function animate(now: number) {
+        // 화면 주사율에 따른 1ms 미만의 오차로 한 프레임을 건너뛰지 않도록 설정
+        if (now + 0.5 < nextFrame) return requestFrame();
+
+        const state = readPreview();
+        const cursor = window.vrmCursor.getPosition();
+        const moved = cursor?.x !== lastCursor?.x || cursor?.y !== lastCursor?.y;
+        if (moved || state !== lastPreview || state.pose !== 'idle' || state.speaking) {
+          lastActive = now;
+        }
+        lastCursor = cursor;
+        lastPreview = state;
+
+        // 2초간 가만히 있으면 15FPS로 낮추고, 창을 다시 열면 밀린 프레임은 건너뛰도록 설정
+        const fps = now - lastActive > 2000 ? 15 : 30;
+        nextFrame += 1000 / fps;
+        if (nextFrame <= now) nextFrame = now + 1000 / fps;
         const delta = Math.min((now - lastFrame) / 1000, 0.1);
         lastFrame = now;
 
-        pose.update(readPreview(), {
+        pose.update(state, {
           elapsedMs: now - start,
           delta,
-          cursor: window.vrmCursor.getPosition(),
+          cursor,
           eyeLevel,
           camera,
         });
         render();
+        // 고주사율 화면에서도 다음 프레임 직전까지는 쉬고, 마지막 10ms만 화면 갱신에 맞춘다.
+        timer = window.setTimeout(requestFrame, nextFrame - performance.now() - 10);
       }
 
       resize();
       observer = new ResizeObserver(resize);
       observer.observe(surface);
-      frame = requestAnimationFrame(animate);
+      requestFrame();
       setMessage('');
     }
 
@@ -159,6 +188,7 @@ function VrmViewer() {
     });
     return () => {
       disposed = true;
+      window.clearTimeout(timer);
       cancelAnimationFrame(frame);
       observer?.disconnect();
       VRMUtils.deepDispose(scene);

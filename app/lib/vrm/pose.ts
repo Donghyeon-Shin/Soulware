@@ -29,6 +29,29 @@ function breathAt(elapsedMs: number) {
   return time < 1800 ? smoothstep(time, 0, 1800) : 1 - smoothstep(time, 1800, 4400);
 }
 
+function setupPhysics(vrm: VRM) {
+  const springs = vrm.springBoneManager;
+  if (!springs) return;
+
+  // 귀, 머리카락 최적화
+  for (const { bone, settings } of springs.joints) {
+    if (bone.name.startsWith('Manuka_ear_')) {
+      settings.stiffness = 0.25;
+      settings.dragForce = 0.45;
+    } else if (bone.name.startsWith('Manuka_hair_side_')) {
+      settings.stiffness = 0.8;
+      settings.hitRadius = 0.021;
+    } else if (bone.name.startsWith('Manuka_hair_twin_')) {
+      settings.stiffness = 2.8;
+      settings.hitRadius = 0.032;
+    }
+  }
+
+  // 모델을 정면으로 돌리고 팔을 내린 위치에서 물리를 시작
+  vrm.scene.updateMatrixWorld(true);
+  springs.reset();
+}
+
 export function createPoseController(vrm: VRM) {
   const bones = vrm.humanoid.normalizedHumanBones;
   const keyboard = createKeyboard();
@@ -98,9 +121,7 @@ export function createPoseController(vrm: VRM) {
 
   // Viewer가 눈높이를 측정하기 전에 기본 자세를 적용
   applyBody(0, 0, 0);
-  // 모델을 정면으로 돌리고 팔을 내린 위치에서 물리를 시작
-  vrm.scene.updateMatrixWorld(true);
-  vrm.springBoneManager?.reset();
+  setupPhysics(vrm);
 
   return {
     update,
