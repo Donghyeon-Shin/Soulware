@@ -1,0 +1,61 @@
+@import 'tailwindcss' source('./');
+
+@theme {
+  --font-sans: 'Segoe UI', 'Malgun Gothic', sans-serif;
+  --font-mono: Consolas, monospace;
+  --color-surface: #101217;
+  --color-mint: #7af2d2;
+  --color-muted: #9ca5b7;
+  --color-line: #ffffff15;
+  --color-primary: var(--color-mint);
+  --color-primary-foreground: #0b2926;
+  --color-ring: var(--color-mint);
+  --color-accent: #ffffff0e;
+  --color-accent-foreground: #fff;
+  --background-image-ambient: radial-gradient(ellipse at 50% 34%, #1b2835, transparent 52%);
+}
+
+@layer base {
+  html {
+    @apply scheme-dark bg-surface font-sans text-[#f3f6ff];
+  }
+
+  body {
+    @apply text-[14px] leading-[normal];
+  }
+
+  button {
+    @apply inline-flex cursor-pointer items-center justify-center gap-2 text-muted transition-colors;
+    @apply hover:text-white disabled:cursor-default disabled:opacity-62;
+    @apply focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-mint;
+    -webkit-app-region: no-drag;
+  }
+
+  svg {
+    @apply size-4.5 fill-none stroke-current stroke-[1.7];
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+}
+
+@layer components {
+  .mode-button {
+    @apply h-[27px] w-16.5 rounded-[7px] text-[12px] font-semibold;
+    @apply aria-pressed:bg-[#2b323e] aria-pressed:text-[#f3f5fb] aria-pressed:shadow-[inset_0_1px_#ffffff0f];
+  }
+
+  .history-tab {
+    @apply h-full text-[13px] font-semibold aria-pressed:text-mint aria-pressed:shadow-[0_2px_var(--color-mint)];
+  }
+
+  .entries {
+    @apply select-text overflow-y-auto py-[13px] text-[13px] leading-[1.62] text-[#c2c9d6];
+    scrollbar-color: #353948 transparent;
+    scrollbar-width: thin;
+  }
+
+  .entries:empty::after {
+    @apply text-muted;
+    content: attr(data-empty);
+  }
+}
