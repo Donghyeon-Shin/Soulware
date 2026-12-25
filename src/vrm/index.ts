@@ -1,6 +1,7 @@
 import { app, BrowserWindow, net, protocol, screen } from 'electron';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { createPointingRing } from './pointingRing';
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -10,18 +11,24 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 function trackCursor(win: BrowserWindow, pageURL: string) {
+  const updateRing = createPointingRing(win, pageURL);
   let last: Electron.Point | undefined;
   win.webContents.on('did-finish-load', () => {
     last = undefined;
   });
 
   const timer = setInterval(() => {
-    if (!win.isVisible() || win.isMinimized() || win.webContents.getURL() !== pageURL) return;
+    if (!win.isVisible() || win.isMinimized() || win.webContents.getURL() !== pageURL) {
+      updateRing();
+      return;
+    }
 
     // 커서와 창 모두 같은 단위(DIP)다. 창 밖에서는 0보다 작거나 1보다 커진다.
     const cursor = screen.getCursorScreenPoint();
     const bounds = win.getContentBounds();
-    if (!bounds.width || !bounds.height) return;
+    if (!bounds.width || !bounds.height) return updateRing();
+    // 마우스가 정지해 있어도 가리키는 대상이나 창 위치는 바뀔 수 있다.
+    updateRing(cursor, bounds);
     const x = (cursor.x - bounds.x) / bounds.width;
     const y = (cursor.y - bounds.y) / bounds.height;
     if (last?.x === x && last.y === y) return;

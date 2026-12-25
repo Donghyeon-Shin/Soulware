@@ -7,14 +7,14 @@ export default defineConfig({
   main: {
     build: {
       rolldownOptions: {
-        input: { index: resolve('src/main/index.ts'), vrm: resolve('src/main/vrm.ts') },
+        input: { index: resolve('src/main/index.ts'), vrm: resolve('src/vrm/index.ts') },
       },
     },
   },
   preload: {
     build: {
       rolldownOptions: {
-        input: { index: resolve('src/preload/index.ts'), vrm: resolve('src/preload/vrm.ts') },
+        input: { index: resolve('src/main/preload.ts'), vrm: resolve('src/vrm/preload.ts') },
       },
     },
   },
@@ -23,7 +23,11 @@ export default defineConfig({
     resolve: { alias: { '~': resolve(__dirname, 'app') } },
     build: {
       rolldownOptions: {
-        input: { index: resolve('app/index.html'), vrm: resolve('app/vrm.html') },
+        input: {
+          index: resolve('app/index.html'),
+          vrm: resolve('app/vrm.html'),
+          pointingRing: resolve('app/pointingRing.html'),
+        },
       },
     },
     plugins: [tailwindcss(), react()],

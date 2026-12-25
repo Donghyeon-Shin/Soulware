@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { LiveAnswer } from '../main/openai';
+import type { LiveAnswer } from './openai';
 
 const windowControls = {
   minimize: () => ipcRenderer.send('window:minimize'),

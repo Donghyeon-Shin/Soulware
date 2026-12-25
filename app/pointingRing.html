@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ko" class="bg-transparent!">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://localhost:* ws://127.0.0.1:*; object-src 'none'; base-uri 'none'"
+    />
+    <title>Soulware · 가리키기</title>
+    <link rel="stylesheet" href="./app.css" />
+  </head>
+  <body class="pointer-events-none grid h-screen place-items-center overflow-hidden">
+    <div
+      aria-hidden="true"
+      class="relative size-10 rounded-full border-2 border-[#a5f6ec] shadow-[0_0_0_1px_#16444399,0_0_11px_#63e4d585,inset_0_0_8px_#63e4d560]"
+    >
+      <span
+        class="absolute -inset-0.5 rounded-full border border-[#b8fff6] motion-safe:animate-[ping_1.6s_ease-out_infinite]"
+      ></span>
+      <svg
+        class="absolute -top-0.5 right-0 size-3 fill-white stroke-none drop-shadow-[0_0_3px_#8efff1]"
+        viewBox="0 0 16 16"
+      >
+        <path d="M8 0C9 6 10 7 16 8C10 9 9 10 8 16C7 10 6 9 0 8C6 7 7 6 8 0Z" />
+      </svg>
+    </div>
+  </body>
+</html>

@@ -25,6 +25,12 @@ function VrmViewer() {
   }
 
   useEffect(() => {
+    if (preview.pose !== 'pointing') return;
+    window.vrmCursor.setRingTarget(preview.target ?? 'cursor');
+    return () => window.vrmCursor.setRingTarget(null);
+  }, [preview.pose, preview.target]);
+
+  useEffect(() => {
     const surface = canvas.current!;
     const scene = new THREE.Scene();
     let disposed = false;

@@ -6,7 +6,11 @@ ipcRenderer.on('vrm:cursor', (_event, point: Electron.Point) => {
   position = point;
 });
 
-const vrmCursor = { getPosition: () => position };
+const vrmCursor = {
+  getPosition: () => position,
+  setRingTarget: (target: Electron.Point | 'cursor' | null) =>
+    ipcRenderer.send('vrm:ring-target', target),
+};
 contextBridge.exposeInMainWorld('vrmCursor', vrmCursor);
 
 declare global {
