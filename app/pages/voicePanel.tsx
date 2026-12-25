@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Mic, Square } from 'lucide-react';
 import { Button } from '~/components/ui/button';
 import MicrophoneLevel from '~/components/ui/microphoneLevel';
@@ -14,12 +14,18 @@ type VoicePanelProps = {
 export default function VoicePanel({ onTranscript }: VoicePanelProps) {
   const [mode, setMode] = useState<'데모' | '라이브'>('데모');
   const [demoRunning, setDemoRunning] = useState(false);
+  const toggleButton = useRef<HTMLButtonElement>(null);
   const mic = useMicrophone();
   // GPT-Live 세션
   const session = useLiveSession(mic.stream, mic.stop, onTranscript);
   const live = mode === '라이브';
   const running = live ? Boolean(mic.stream) : demoRunning;
   const busy = running || mic.pending;
+
+  // 전역 단축키도 버튼의 현재 동작과 비활성화 상태를 그대로 따른다.
+  useEffect(() => {
+    return window.windowControls?.onToggleVoice(() => toggleButton.current?.click());
+  }, []);
 
   let state = running ? '듣고 있어요' : '대화 대기 중';
   let action = running ? '대화 종료' : '데모 시작';
@@ -107,6 +113,7 @@ export default function VoicePanel({ onTranscript }: VoicePanelProps) {
 
       <Button
         id='toggle'
+        ref={toggleButton}
         variant={busy ? 'destructive' : 'default'}
         aria-pressed={running}
         disabled={session.status === 'closing'}

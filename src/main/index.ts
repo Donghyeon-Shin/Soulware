@@ -1,4 +1,11 @@
-import { app, BrowserWindow, ipcMain, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  globalShortcut,
+  ipcMain,
+  type IpcMainEvent,
+  type IpcMainInvokeEvent,
+} from 'electron';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createLiveSession, openai } from './openai';
@@ -26,6 +33,19 @@ app.whenReady().then(() => {
   win.webContents.on('will-navigate', (event) => event.preventDefault());
   ipcMain.on('window:minimize', () => win.minimize());
   ipcMain.on('window:close', () => win.close());
+
+  // 버튼 조작 Command (Ctrl + Alt + Backspace)
+  const voiceShortcut = 'Ctrl+Alt+Backspace';
+  const registered = globalShortcut.register(voiceShortcut, () => {
+    win.webContents.send('voice:toggle');
+  });
+  if (registered) {
+    win.once('closed', () => globalShortcut.unregister(voiceShortcut));
+  } else {
+    console.warn(
+      `[단축키] ${voiceShortcut} 등록에 실패했어요. 다른 앱에서 사용 중인지 확인해 주세요.`,
+    );
+  }
 
   const devURL = process.env.ELECTRON_RENDERER_URL;
   const pageURL =
