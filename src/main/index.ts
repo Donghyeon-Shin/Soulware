@@ -1,7 +1,11 @@
 import { app, BrowserWindow, ipcMain } from 'electron';
 import { join } from 'node:path';
+import { openai } from './openai';
 
+// Electron 애플리케이션 초기화
 app.whenReady().then(() => {
+  console.info(openai ? '[OpenAI] 클라이언트 초기화 완료' : '[OpenAI] OPENAI_API_KEY 미설정');
+
   const win = new BrowserWindow({
     width: 510,
     height: 734,
