@@ -44,7 +44,7 @@ async function countPdfs(folder) {
       '--ephemeral', // 채팅 세션 종료 시 모든 데이터 삭제
       '--sandbox',
       'read-only', // 파일 시스템 접근 제한
-      '--skip-git-repo-check',
+      '--skip-git-repo-check', // Git 저장소 확인 건너뛰기
       '--cd',
       folder,
       '--effort',

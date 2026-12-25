@@ -7,7 +7,10 @@ import {
 } from 'electron';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { isExpression } from '../../app/lib/vrm/expression';
+import { defaultExpression, isExpression } from '../../app/lib/status/expression';
+import { isTaskContext } from '../../app/lib/transcript';
+import { createTaskManager } from '../task';
+import { analyzeTask } from '../task/analyze';
 import { createVrmWindow } from '../vrm';
 import { createLiveSession, openai } from './openai';
 
@@ -65,6 +68,9 @@ app.whenReady().then(() => {
   }
 
   let pendingSession: AbortController | undefined;
+  let taskManager: ReturnType<typeof createTaskManager> | undefined;
+  let taskController = new AbortController();
+
   ipc.handle('live:connect', async (event, sdp: unknown) => {
     if (
       !isAppFrame(event) ||
@@ -75,19 +81,80 @@ app.whenReady().then(() => {
       return { error: '잘못된 음성 연결 요청이에요.' };
     }
     if (pendingSession) return { error: '이미 연결 중이에요.' };
+    if (taskManager) return { error: '이미 연결된 라이브 세션이 있어요.' };
 
     pendingSession = new AbortController();
     try {
-      return await createLiveSession(sdp, pendingSession.signal);
+      const answer = await createLiveSession(sdp, pendingSession.signal);
+      if ('sdp' in answer && !pendingSession.signal.aborted) taskManager = createTaskManager();
+      return answer;
     } finally {
       pendingSession = undefined;
     }
   });
 
-  ipc.on('live:cancel', (event) => {
-    if (isAppFrame(event)) pendingSession?.abort();
+  // 라이브 세션별로 위임을 등록
+  ipc.handle('task:register', (event, delegationId: unknown, context: unknown) => {
+    if (!isAppFrame(event) || !taskManager || !isTaskContext(context)) return;
+    if (typeof delegationId !== 'string' || delegationId.length > 512 || !delegationId.trim()) {
+      return;
+    }
+
+    // 작업 생성
+    const task = taskManager.create(
+      delegationId,
+      context.originalRequest,
+      context.recentConversation, // 최근 대화 내역
+    );
+    const result = { id: task.id, number: task.number, status: task.status };
+    // 개발 모드에서만 실제로 등록된 원문과 대화를 확인할 수 있다.
+    if (!app.isPackaged && devURL) {
+      const { originalRequest, recentConversation } = task;
+      return { ...result, debugContext: { originalRequest, recentConversation } };
+    }
+    return result;
   });
-  win.webContents.on('did-start-loading', () => pendingSession?.abort());
+
+  // 마지막 확인 질문은 답변을 해석할 단서로만 사용한다.
+  ipc.handle('task:analyze', async (event, id: unknown, lastQuestionId: unknown) => {
+    if (!isAppFrame(event) || !openai || !taskManager || typeof id !== 'string') return;
+    if (lastQuestionId !== undefined && typeof lastQuestionId !== 'string') return;
+    const manager = taskManager;
+    const task = await analyzeTask(openai, manager, id, taskController.signal, lastQuestionId);
+    if (!task) {
+      const previous = manager.get(id);
+      if (manager !== taskManager && previous && !previous.changedBy) {
+        return [{ id, number: previous.number, status: 'cancelled' }];
+      }
+      return []; // 다른 위임이 중단한 분석은 그 위임의 응답에서 이미 갱신한다.
+    }
+
+    // 이번 위임과 이 위임이 바꾼 기존 작업을 함께 갱신한다.
+    const changed = manager.list().filter((item) => item.changedBy?.number === task.number);
+    return [task, ...changed].map(
+      ({ id, number, status, changedBy, analysis, question, result, error }) => {
+        // 분석 원문은 개발 모드에만 전달하고, 선택된 도구는 이벤트 로그에도 표시한다.
+        const selectedExecutor =
+          status === 'analyzed' ? (analysis?.executor ?? undefined) : undefined;
+        const state = { id, number, status, changedBy, question, selectedExecutor };
+        if (!app.isPackaged && devURL) return { ...state, analysis, result, error };
+        return state;
+      },
+    );
+  });
+
+  function disconnectLive() {
+    pendingSession?.abort();
+    taskController.abort();
+    taskController = new AbortController();
+    taskManager = undefined;
+  }
+
+  ipc.on('live:disconnect', (event) => {
+    if (isAppFrame(event)) disconnectLive();
+  });
+  win.webContents.on('did-start-loading', disconnectLive);
+  win.webContents.on('render-process-gone', disconnectLive);
 
   // 현재 앱의 메인 화면에서 요청한 마이크만 허용한다.
   // 음성 권한 요청 확인
@@ -117,7 +184,7 @@ app.whenReady().then(() => {
   // 패널을 최소화해도 아바타는 유지하고, 패널을 닫을 때 함께 종료
   const avatar = createVrmWindow('desktop', win);
   win.once('closed', () => {
-    pendingSession?.abort();
+    disconnectLive();
     if (!avatar.isDestroyed()) avatar.close();
   });
 
@@ -126,7 +193,7 @@ app.whenReady().then(() => {
     win.webContents.backgroundThrottling = true;
     if (avatar.isDestroyed()) return;
     avatar.webContents.send('vrm:mouth', null);
-    avatar.webContents.send('vrm:expression', 'neutral');
+    avatar.webContents.send('vrm:expression', defaultExpression);
   }
   win.webContents.on('did-start-loading', resetFace);
   win.webContents.on('render-process-gone', resetFace);
