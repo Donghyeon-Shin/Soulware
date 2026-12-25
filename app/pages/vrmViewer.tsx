@@ -1,8 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { VRMLoaderPlugin, VRMUtils, type VRM } from '@pixiv/three-vrm';
+import { AudioLines, Square } from 'lucide-react';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { Button } from '~/components/ui/button';
+import {
+  createFaceUpdater,
+  faceOptions,
+  separateMouthShapes,
+  type FacePreview,
+} from '~/lib/vrmFace';
 import '../app.css';
 
 // 들숨 1.8초, 날숨 2.6초. 숨을 내쉬면 기본 자세로
@@ -43,35 +51,13 @@ function applyIdlePose(vrm: VRM, headTurn: THREE.Vector2, elapsedMs = 0) {
   vrm.humanoid.update();
 }
 
-// 눈 깜빡임
-function createBlinkUpdater(vrm: VRM) {
-  const expressions = vrm.expressionManager;
-  if (!expressions?.getExpression('blink')) return;
-
-  const closeMs = 90;
-  const openAt = closeMs + 40;
-  const endMs = openAt + 150;
-  const blinkDelay = () => THREE.MathUtils.randInt(2500, 5500);
-  let nextBlink = blinkDelay();
-
-  return (elapsedMs: number) => {
-    const elapsed = elapsedMs - nextBlink;
-    if (elapsed < 0) return;
-
-    // 눈을 빠르게 감고 잠시 멈춘 뒤 조금 더 천천히 뜨는 애니메이션
-    const weight =
-      elapsed < closeMs
-        ? THREE.MathUtils.smoothstep(elapsed, 0, closeMs)
-        : 1 - THREE.MathUtils.smoothstep(elapsed, openAt, endMs);
-    expressions.setValue('blink', weight);
-    expressions.update();
-    if (elapsed >= endMs) nextBlink = elapsedMs + blinkDelay();
-  };
-}
-
 function VrmViewer() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [message, setMessage] = useState('모델을 불러오고 있어요.');
+  // 표정 상태
+  const [preview, setPreview] = useState<FacePreview>({ expression: 'neutral', speaking: false });
+  // 표정 상태 읽기
+  const readPreview = useEffectEvent(() => preview);
 
   useEffect(() => {
     const surface = canvas.current!;
@@ -91,6 +77,8 @@ function VrmViewer() {
       avatar = vrm;
 
       VRMUtils.rotateVRM0(vrm);
+      // 입 모양 분리
+      separateMouthShapes(vrm);
       // 얼굴의 수백 개 셰이프키를 VRM 표정 단위로 합쳐 GPU 사용량을 줄인다.
       VRMUtils.combineMorphs(vrm);
       const scene = new THREE.Scene();
@@ -148,8 +136,8 @@ function VrmViewer() {
         render();
       }
 
-      // 호흡, 시선, 깜빡임을 같은 프레임에 반영하고 초당 최대 30번만 그린다.
-      const updateBlink = createBlinkUpdater(vrm);
+      // 호흡, 시선, 표정을 같은 프레임에 반영하고 초당 최대 30번만 그린다.
+      const updateFace = createFaceUpdater(vrm);
       const start = performance.now();
       let lastFrame = start;
       function animate(now: number) {
@@ -165,12 +153,12 @@ function VrmViewer() {
         headTurn.lerp(target, 1 - Math.exp(-5 * delta));
         applyIdlePose(vrm, headTurn, elapsed);
         if (vrm.lookAt) {
-          // 마누카는 시선 입력 90도를 실제 눈 회전 10도로 변환한다.
+          // model은 시선 입력 90도를 실제 눈 회전 10도로 변환
           vrm.lookAt.yaw = eyes.x * 80;
           vrm.lookAt.pitch = eyes.y * 55;
           vrm.lookAt.update(delta);
         }
-        updateBlink?.(elapsed);
+        updateFace?.(readPreview(), elapsed, delta);
         render();
       }
 
@@ -201,11 +189,38 @@ function VrmViewer() {
 
   return (
     <main className='relative grid h-screen place-items-center bg-[radial-gradient(ellipse_at_50%_40%,#364947,#111618)]'>
-      <canvas ref={canvas} className='absolute inset-0 size-full' aria-label='마누카 VRM 모델' />
-      {message && (
+      <canvas ref={canvas} className='absolute inset-0 size-full' aria-label='VRM Model' />
+      {message ? (
         <p role='status' className='p-6 text-center'>
           {message}
         </p>
+      ) : (
+        // 표정 버튼 그룹 (임시 버튼, 추후 자동화)
+        <div className='absolute bottom-4 flex max-w-[96%] flex-wrap items-center justify-center gap-2 rounded-2xl border border-white/10 bg-neutral-950/85 p-1.5 shadow-lg backdrop-blur-md'>
+          <div role='group' aria-label='표정' className='flex flex-wrap justify-center gap-0.5'>
+            {faceOptions.map(({ name, label }) => (
+              <Button
+                key={name}
+                size='sm'
+                variant='ghost'
+                aria-pressed={preview.expression === name}
+                onClick={() => setPreview({ ...preview, expression: name })}
+                className='rounded-xl px-3 text-neutral-300 aria-pressed:bg-primary/15 aria-pressed:text-primary'
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
+          <Button
+            size='sm'
+            aria-pressed={preview.speaking}
+            onClick={() => setPreview({ ...preview, speaking: !preview.speaking })}
+            className='w-33 rounded-xl font-semibold'
+          >
+            {preview.speaking ? <Square className='size-3.5 fill-current' /> : <AudioLines />}
+            {preview.speaking ? '말하기 중지' : '말하기 테스트'}
+          </Button>
+        </div>
       )}
     </main>
   );
