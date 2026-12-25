@@ -202,9 +202,10 @@ function VrmViewer() {
         if (now + 0.5 < nextFrame) return requestFrame();
 
         const state = readPreview();
+        const mouth = desktop ? window.vrmWindow.getMouth() : undefined;
         const cursor = window.vrmCursor.getPosition();
         const moved = cursor?.x !== lastCursor?.x || cursor?.y !== lastCursor?.y;
-        if (moved || state !== lastPreview || state.pose !== 'idle' || state.speaking) {
+        if (moved || state !== lastPreview || state.pose !== 'idle' || state.speaking || mouth) {
           lastActive = now;
         }
         lastCursor = cursor;
@@ -217,7 +218,7 @@ function VrmViewer() {
         const delta = Math.min((now - lastFrame) / 1000, 0.1);
         lastFrame = now;
 
-        pose.update(state, {
+        pose.update(mouth ? { ...state, speaking: true, mouth } : state, {
           elapsedMs: now - start,
           delta,
           cursor,

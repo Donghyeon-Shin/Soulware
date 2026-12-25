@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { Mouth } from '../../app/lib/vrm/lipSync';
 import type { LiveAnswer } from './openai';
 
 const windowControls = {
@@ -17,6 +18,7 @@ const windowControls = {
 const liveSession = {
   connect: (sdp: string): Promise<LiveAnswer> => ipcRenderer.invoke('live:connect', sdp),
   cancel: () => ipcRenderer.send('live:cancel'),
+  setMouth: (mouth: Mouth | null) => ipcRenderer.send('live:mouth', mouth),
 };
 
 contextBridge.exposeInMainWorld('windowControls', windowControls);

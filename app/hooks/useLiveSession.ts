@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { playResponse } from '~/lib/livePlayback';
 import type { TranscriptLine } from '~/lib/transcript';
 
 type Status = 'connecting' | 'connected' | 'closing';
@@ -27,29 +28,30 @@ export function useLiveSession(
     const [track] = stream.getAudioTracks();
     peer.addTrack(track, stream);
     const events = peer.createDataChannel('oai-events'); // 데이터 통신 채널
-    const audio = new Audio();
+    let playback: ReturnType<typeof playResponse> | undefined;
     let requestPending = false;
     let sessionStart = 0;
     let disposed = false;
     let timeout = window.setTimeout(() => finish('음성 연결 시간이 초과됐어요.'), 25_000);
     let disconnectTimeout: number | undefined;
 
-    // GPT-Live에서 받은 음성 트랙 스피커로 재생
+    // 마이크 트랙과 분리해 AI 응답만 재생하고 분석한다.
     peer.ontrack = ({ track: remoteTrack }) => {
       if (remoteTrack.kind !== 'audio') return;
-      const responseStream = new MediaStream([remoteTrack]);
-      audio.srcObject = responseStream;
-      void audio.play().catch(() => {
-        // 종료하거나 트랙이 바뀌면서 중단된 재생은 무시
-        if (audio.srcObject !== responseStream) return;
+      playback?.stop();
+      const fail = () =>
         finish('GPT-Live 응답을 재생할 수 없어요. 오디오 출력 설정을 확인해 주세요.');
-      });
+      try {
+        playback = playResponse(remoteTrack, fail);
+      } catch {
+        fail();
+      }
     };
 
     function stopPlayback() {
       peer.ontrack = null;
-      audio.pause();
-      audio.srcObject = null;
+      playback?.stop();
+      playback = undefined;
     }
 
     function dispose() {
@@ -111,13 +113,15 @@ export function useLiveSession(
       ) {
         if (!sessionStart || typeof event.delta !== 'string' || !event.delta) return;
         const startMs = event.start_ms ?? Date.now() - sessionStart;
-        onTranscript({
+        const part: TranscriptLine = {
           speaker: event.type === 'session.input_transcript.delta' ? '나' : 'AI',
           text: event.delta,
           sessionStart,
           startMs,
           endMs: event.end_ms ?? startMs,
-        });
+        };
+        if (part.speaker === 'AI') playback?.addTranscript(part);
+        onTranscript(part);
       } else if (event?.type === 'session.closed') {
         if (!sessionStart) return finish('연결이 완료되기 전에 서버가 세션을 종료했어요.');
         if (event.reason === 'close_requested') return finish();

@@ -1,4 +1,12 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { Mouth } from '../../app/lib/vrm/lipSync';
+
+let mouth: Mouth | undefined;
+let lastMouthAt = 0;
+ipcRenderer.on('vrm:mouth', (_event, value: Mouth | null) => {
+  mouth = value?.volume ? value : undefined;
+  lastMouthAt = performance.now();
+});
 
 // 모델을 불러오는 동안에도 마지막 커서 위치를 유지한다.
 let position: Electron.Point | undefined;
@@ -21,6 +29,8 @@ const vrmCursor = {
 };
 
 const vrmWindow = {
+  // 음성 패널이 새로고침되거나 응답을 멈춰도 입이 열린 채 남지 않도록 한다.
+  getMouth: () => (performance.now() - lastMouthAt < 180 ? mouth : undefined),
   setControlsActive: (active: boolean) => ipcRenderer.send('vrm:controls', active),
   scale: (
     action: 'current' | 'larger' | 'smaller' | 'reset',

@@ -118,6 +118,24 @@ app.whenReady().then(() => {
     pendingSession?.abort();
     if (!avatar.isDestroyed()) avatar.close();
   });
+
+  function resetMouth() {
+    win.webContents.backgroundThrottling = true;
+    if (!avatar.isDestroyed()) avatar.webContents.send('vrm:mouth', null);
+  }
+  win.webContents.on('did-start-loading', resetMouth);
+  win.webContents.on('render-process-gone', resetMouth);
+  ipc.on('live:mouth', (event, mouth) => {
+    if (!isAppFrame(event)) return;
+    if (mouth === null) return resetMouth();
+    const { vowel, volume } = mouth ?? {};
+    if (!['aa', 'ih', 'ou', 'ee', 'oh'].includes(vowel)) return;
+    if (!Number.isFinite(volume) || volume < 0 || volume > 1) return;
+
+    // 최소화 중에도 음성 재생과 입 모양 분석 주기를 유지한다.
+    if (win.webContents.backgroundThrottling) win.webContents.backgroundThrottling = false;
+    if (!avatar.isDestroyed()) avatar.webContents.send('vrm:mouth', { vowel, volume });
+  });
 });
 
 app.on('window-all-closed', () => app.quit());

@@ -1,5 +1,6 @@
 import { VRMExpression, VRMExpressionMorphTargetBind, type VRM } from '@pixiv/three-vrm';
 import { MathUtils } from 'three';
+import type { Mouth } from './lipSync';
 
 // 표정 옵션
 export const faceOptions = [
@@ -13,6 +14,7 @@ export const faceOptions = [
 export type FaceState = {
   expression: (typeof faceOptions)[number]['name'];
   speaking: boolean;
+  mouth?: Mouth;
 };
 
 // 모음을 덧씌우지 않도록 합치기 전에 분리
@@ -60,7 +62,7 @@ function createBlinkTimer() {
   };
 }
 
-// 말하기 미리보기 (추후 자동화)
+// 말하기 미리보기
 const demoSpeech = [
   // 모음 시간 설정
   { untilMs: 160, vowel: 'aa' },
@@ -90,14 +92,17 @@ export function createFaceUpdater(vrm: VRM) {
     const blink = blinkAt(elapsedMs);
     // 기쁨은 눈을 감은 표정을 유지하도록 설정
     const frownWeight = face.expression === 'happy' ? 0 : frown;
-    const vowel = face.speaking
+    const demo = face.speaking && !face.mouth;
+    const vowel = demo
       ? demoSpeech.find((step) => speakingMs < step.untilMs)?.vowel
-      : undefined;
-    speakingMs = face.speaking ? (speakingMs + delta * 1000) % durationMs : 0;
+      : face.mouth?.vowel;
+    const volume = face.mouth?.volume ?? 0.85;
+    speakingMs = demo ? (speakingMs + delta * 1000) % durationMs : 0;
 
     const moveMouth = (name: string, target: number) => {
       const current = manager.getValue(name) ?? 0;
-      manager.setValue(name, MathUtils.damp(current, target, 22, delta));
+      const speed = face.mouth ? 42 : 22;
+      manager.setValue(name, MathUtils.damp(current, target, speed, delta));
     };
 
     for (const { name } of faceOptions) {
@@ -111,7 +116,7 @@ export function createFaceUpdater(vrm: VRM) {
     }
     manager.setValue('blink', blink * (1 - weights.happy));
     for (const shape of manager.mouthExpressionNames) {
-      moveMouth(shape, shape === vowel ? 0.85 : 0);
+      moveMouth(shape, shape === vowel ? volume : 0);
     }
     manager.update();
   };
