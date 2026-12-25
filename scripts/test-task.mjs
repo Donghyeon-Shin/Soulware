@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { createLiveTaskFeedback } from '../app/lib/liveTaskFeedback.ts';
 import { getTaskPose } from '../app/lib/status/avatar.ts';
@@ -153,8 +154,8 @@ function decide(manager, request, intent, targetTaskNumber, question = null, ans
 }
 
 // Codex 실행과 승인창도 모의 함수로 대체한다.
-function codexResponse(result, question = null) {
-  return { status: 'completed', text: JSON.stringify({ result, question }) };
+function codexResponse(result, question = null, context = { summary: '', files: [], folders: [] }) {
+  return { status: 'completed', text: JSON.stringify({ result, question, context }) };
 }
 
 function codexSession() {
@@ -244,6 +245,103 @@ test('분석한 Codex 요청을 한 번 실행하고 같은 위임에 최종 답
   assert.equal(reports.length, 1);
   assert.equal(reports[0].id, task.id);
   assert.equal(taskLabel(reports[0]), 'Codex 완료 · PDF 2개');
+});
+
+test('병렬 작업마다 실행 위치와 결과 순서대로 파일·폴더 경로를 저장하고 외부에는 보내지 않는다', async () => {
+  const { manager, options, reports } = codexSession();
+  options.desktop = resolve('mock-desktop');
+  options.downloads = resolve('mock-downloads');
+  const first = decide(manager, '바탕화면 자료 폴더 PDF 확인', 'new', null);
+  const second = decide(manager, '다운로드 폴더 영상 확인', 'new', null);
+  const pending = Promise.withResolvers();
+  startCodexTask(manager, first, options, () => pending.promise);
+  const video = resolve(options.downloads, 'movie.mp4');
+  startCodexTask(manager, second, options, async () =>
+    codexResponse('영상 1개', null, { summary: '영상 조회', files: [video], folders: [] }),
+  );
+  await Promise.resolve();
+  assert.equal(manager.get(first.id).codexContext, undefined);
+  const summary = '자료 폴더 하위의 PDF 3개를 수정일 순으로 확인';
+  pending.resolve(
+    codexResponse('PDF 3개', null, {
+      summary,
+      files: ['자료/Z.pdf', '자료/상반기/A.pdf', '자료/하반기/A.pdf'],
+      folders: ['자료'],
+    }),
+  );
+  await Promise.resolve();
+
+  const context = manager.get(first.id).codexContext;
+  assert.deepEqual(context, {
+    cwd: options.desktop,
+    summary,
+    files: ['자료/Z.pdf', '자료/상반기/A.pdf', '자료/하반기/A.pdf'].map((file) =>
+      resolve(options.desktop, file),
+    ),
+    folders: [resolve(options.desktop, '자료')],
+  });
+  assert.ok(
+    Object.isFrozen(context) && Object.isFrozen(context.files) && Object.isFrozen(context.folders),
+  );
+  assert.deepEqual(manager.get(second.id).codexContext, {
+    cwd: options.downloads,
+    summary: '영상 조회',
+    files: [video],
+    folders: [],
+  });
+  assert.equal(reports.length, 2);
+  assert.ok(reports.every((report) => !('codexContext' in report)));
+  assert.doesNotMatch(JSON.stringify(reports), /mock-desktop|movie\.mp4|수정일 순/);
+  const next = manager.create('next', '파일 정리 가능해?');
+  let input;
+  const create = (body) => {
+    input = body.input;
+    return response({
+      ...correction,
+      intent: 'capability',
+      executor: null,
+      targetTaskNumber: null,
+    });
+  };
+  await analyzeTask({ responses: { create } }, manager, next.id, options.signal);
+  assert.doesNotMatch(input, /codexContext|mock-desktop|movie\.mp4|수정일 순/);
+});
+
+test('잘못된 경로는 건너뛰고 긴 목록과 요약은 제한해도 원래 결과는 유지한다', async () => {
+  const { manager, options } = codexSession();
+  const task = decide(manager, '문서 확인', 'new', null);
+  const files = Array.from({ length: 25 }, (_, index) => `문서${index}.pdf`);
+  startCodexTask(manager, task, options, async () =>
+    codexResponse('문서 25개', null, {
+      summary: '가'.repeat(250),
+      files,
+      folders: [null, '', '잘못된\n경로', 'https://example.com', '자료', './자료'],
+    }),
+  );
+  await Promise.resolve();
+  const { result, codexContext } = manager.get(task.id);
+  assert.equal(result, '문서 25개');
+  assert.equal(codexContext.summary.length, 200);
+  assert.equal(codexContext.files.length, 20);
+  assert.deepEqual(codexContext.folders, [resolve(options.cwd, '자료')]);
+});
+
+test('후속 정보가 없는 응답은 본문에서 경로를 추측하지 않고 결과를 그대로 보관한다', async () => {
+  const { manager, options } = codexSession();
+  const task = decide(manager, '문서 조회', 'new', null);
+  const result = '예시로 든 A.pdf 파일은 없어요.';
+  startCodexTask(manager, task, options, async () => ({
+    status: 'completed',
+    text: JSON.stringify({ result, question: null }),
+  }));
+  await Promise.resolve();
+  assert.equal(manager.get(task.id).result, result);
+  assert.deepEqual(manager.get(task.id).codexContext, {
+    cwd: options.cwd,
+    summary: '',
+    files: [],
+    folders: [],
+  });
 });
 
 test('가능 여부, 확인 질문, 다른 도구는 Codex를 실행하지 않는다', (t) => {
@@ -413,10 +511,13 @@ test('세션 종료나 대체 후 도착한 Codex 응답은 완료로 기록하�
     if (disconnect) session.abort();
     else decide(manager, '다른 문서 확인', 'correct', task.number);
     assert.equal(worker.aborted, true);
-    pending.resolve(codexResponse('늦은 응답'));
+    pending.resolve(
+      codexResponse('늦은 응답', null, { summary: '늦은 응답', files: ['A.pdf'], folders: [] }),
+    );
     await Promise.resolve();
     assert.equal(manager.get(task.id).status, 'cancelled');
     assert.equal(manager.get(task.id).result, undefined);
+    assert.equal(manager.get(task.id).codexContext, undefined);
     assert.deepEqual(reports.map(taskLabel), disconnect ? ['Codex 작업 취소'] : []);
   }
 });
@@ -729,14 +830,20 @@ test('Codex가 폴더 후보를 묻고 사용자가 응이라고 답하면 원�
   feedback.trackTask(first.id, 'live-first');
   options.onUpdate = feedback.onTaskUpdate;
   const running = startCodexTask(manager, first, options, async (_, input) => {
-    assert.deepEqual(input.outputSchema.required, ['result', 'question']);
-    return codexResponse(result, question);
+    assert.deepEqual(input.outputSchema.required, ['result', 'question', 'context']);
+    assert.deepEqual(input.outputSchema.properties.context.required, [
+      'summary',
+      'files',
+      'folders',
+    ]);
+    return codexResponse(result, question, { summary: 'B 폴더 후보', files: [], folders: ['B'] });
   });
   await Promise.resolve();
   const waiting = manager.get(first.id);
   assert.equal(waiting.status, 'clarifying');
   assert.equal(waiting.result, result);
   assert.equal(waiting.question, question);
+  assert.deepEqual(waiting.codexContext.folders, [resolve(options.desktop, 'B')]);
   assert.equal(taskLabel(codexReport(waiting)), 'Codex 추가 확인 필요');
   assert.equal(getTaskPose(manager.list()), 'idle');
   feedback.send('live-first', [codexReport(running)]);
@@ -759,6 +866,7 @@ test('Codex가 폴더 후보를 묻고 사용자가 응이라고 답하면 원�
     assert.equal(input.lastQuestionNumber, first.number);
     assert.equal(input.tasks[0].question, question);
     assert.equal(input.tasks[0].result, undefined);
+    assert.equal(input.tasks[0].codexContext, undefined);
     return response({ ...correction, executor: 'codex', intent: 'clarify', answerTo: 1, summary });
   };
   const next = await analyzeTask(

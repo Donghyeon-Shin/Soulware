@@ -98,6 +98,8 @@ export function createTaskManager(onStatusChange?: () => void) {
       }
     }
 
+    const hasResult = change.status === 'completed' || change.status === 'clarifying';
+    const context = hasResult ? change.codexContext : undefined;
     // 원본 요청과 ID는 유지하고 현재 상태에 해당하는 값만 반영
     const updated: Task = Object.freeze({
       ...task,
@@ -110,8 +112,15 @@ export function createTaskManager(onStatusChange?: () => void) {
       question: change.status === 'clarifying' ? change.question : undefined,
       executor: hasPlan ? change.executor : task.executor,
       instruction: hasPlan ? change.instruction : task.instruction,
-      result:
-        change.status === 'completed' || change.status === 'clarifying' ? change.result : undefined,
+      result: hasResult ? change.result : undefined,
+      // 후속 작업을 위한 codex 컨텍스트 저장
+      codexContext:
+        context &&
+        Object.freeze({
+          ...context,
+          files: Object.freeze([...context.files]),
+          folders: Object.freeze([...context.folders]),
+        }),
       error: change.status === 'failed' ? change.error : undefined,
     });
     tasks.set(id, updated);

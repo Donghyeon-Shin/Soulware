@@ -10,17 +10,25 @@ export type TaskAnalysis = Readonly<{
   question: string | null;
 }>;
 
+// 현재 라이브 세션의 Main에만 보관한다. 화면과 음성에 전달하는 TaskReport에서는 제외한다.
+export type CodexContext = Readonly<{
+  cwd: string;
+  summary: string;
+  files: readonly string[];
+  folders: readonly string[];
+}>;
+
 // 상태를 바꿀 때 함께 필요한 값
 export type TaskUpdate =
   | { status: 'analyzing' }
   | { status: 'analyzed'; analysis: TaskAnalysis }
-  | { status: 'clarifying'; question: string; result?: string }
+  | { status: 'clarifying'; question: string; result?: string; codexContext?: CodexContext }
   | {
       status: 'queued' | 'awaitingApproval' | 'running'; // 실행 대기 (병렬 처리 시), 승인 대기, 실행 중
       executor: TaskExecutor;
       instruction: string;
     }
-  | { status: 'completed'; result: string }
+  | { status: 'completed'; result: string; codexContext?: CodexContext }
   | { status: 'failed'; error: string }
   | { status: 'cancelled'; changedBy?: TaskChange };
 
@@ -44,6 +52,7 @@ export type Task = Readonly<{
   executor?: TaskExecutor;
   question?: string;
   result?: string;
+  codexContext?: CodexContext;
   error?: string;
 }>;
 
