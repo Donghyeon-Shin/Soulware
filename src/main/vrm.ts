@@ -32,7 +32,7 @@ app.whenReady().then(() => {
   // VRM Viewer 창
   const win = new BrowserWindow({
     width: 1100,
-    height: 400,
+    height: 550,
     useContentSize: true,
     backgroundColor: '#111618',
     autoHideMenuBar: true,

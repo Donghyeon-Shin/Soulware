@@ -5,6 +5,26 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import '../app.css';
 
+// 기본 자세
+function applyIdlePose(vrm: VRM) {
+  const bones = vrm.humanoid.normalizedHumanBones;
+  const shoulder = THREE.MathUtils.degToRad(6);
+  const upperArm = THREE.MathUtils.degToRad(68);
+  const elbow = THREE.MathUtils.degToRad(12);
+  const wrist = THREE.MathUtils.degToRad(16);
+
+  // 어깨를 살짝 내리고 팔꿈치는 몸 앞쪽으로 굽힘
+  bones.leftShoulder?.node.rotation.set(0, 0, shoulder);
+  bones.rightShoulder?.node.rotation.set(0, 0, -shoulder);
+  bones.leftUpperArm.node.rotation.z = upperArm;
+  bones.rightUpperArm.node.rotation.z = -upperArm;
+  bones.leftLowerArm.node.rotation.y = -elbow;
+  bones.rightLowerArm.node.rotation.y = elbow;
+  bones.leftHand.node.rotation.z = wrist;
+  bones.rightHand.node.rotation.z = -wrist;
+  vrm.humanoid.update();
+}
+
 function VrmViewer() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [message, setMessage] = useState('모델을 불러오고 있어요.');
@@ -40,15 +60,16 @@ function VrmViewer() {
       const bounds = new THREE.Box3().setFromObject(vrm.scene, true);
       const center = bounds.getCenter(new THREE.Vector3());
       const modelHeight = bounds.max.y - bounds.min.y;
-      // 손동작을 위해 처음 T 자세에서 양팔을 펼친 폭의 90%를 기준으로 잡는다.
+      // 손동작을 위해 처음 T 자세에서 양팔을 펼친 폭의 90% 기준으로 잡음
       const gestureWidth = (bounds.max.x - bounds.min.x) * 0.9;
+      applyIdlePose(vrm);
+
       const camera = new THREE.OrthographicCamera();
       camera.position.set(center.x, bounds.max.y, center.z + 3);
 
       function draw() {
         const { clientWidth: width, clientHeight: height } = surface;
         if (!width || !height) return;
-        // 창이 좁아져도 상반신 구도는 유지한다.
         const aspect = width / height;
         const portraitHeight = THREE.MathUtils.clamp(
           gestureWidth / aspect,
