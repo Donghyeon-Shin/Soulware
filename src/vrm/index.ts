@@ -40,12 +40,37 @@ function trackCursor(win: BrowserWindow, pageURL: string) {
   win.once('closed', () => clearInterval(timer));
 }
 
+// 데스크탑 창 위치 설정
+function desktopWindowOptions() {
+  const { workArea } = screen.getPrimaryDisplay();
+  // 고개를 돌릴 때 양쪽 머리카락이 흔들릴 여백도 포함
+  const width = Math.min(560, workArea.width);
+  const height = Math.min(360, workArea.height);
+
+  // 상반신이 작업 표시줄 바로 위에서 끝나도록 배치
+  return {
+    width,
+    height,
+    x: workArea.x,
+    y: workArea.y + workArea.height - height,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    hasShadow: false,
+    resizable: false,
+    alwaysOnTop: true,
+    show: false,
+  };
+}
+
 app.whenReady().then(() => {
   const devURL = process.env.ELECTRON_RENDERER_URL;
   const page =
     !app.isPackaged && devURL
       ? new URL('vrm.html', devURL)
       : pathToFileURL(join(__dirname, '../renderer/vrm.html'));
+  const desktop = !process.argv.includes('--preview');
+  if (desktop) page.searchParams.set('desktop', '1');
 
   // model 파일 경로
   const model = pathToFileURL(join(__dirname, '../../model/vrm/MANUKA.vrm'));
@@ -62,10 +87,10 @@ app.whenReady().then(() => {
 
   // VRM Viewer 창
   const win = new BrowserWindow({
-    width: 1100,
-    height: 550,
+    ...(desktop
+      ? desktopWindowOptions()
+      : { width: 1100, height: 550, backgroundColor: '#111618' }),
     useContentSize: true,
-    backgroundColor: '#111618',
     autoHideMenuBar: true,
     webPreferences: {
       preload: join(__dirname, '../preload/vrm.js'),
@@ -73,6 +98,10 @@ app.whenReady().then(() => {
       contextIsolation: true,
     },
   });
+  if (desktop) {
+    win.setIgnoreMouseEvents(true);
+    win.once('ready-to-show', () => win.showInactive());
+  }
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event) => event.preventDefault());
   trackCursor(win, page.href);

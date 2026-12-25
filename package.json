@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "electron-vite dev",
     "dev:vrm": "electron-vite dev --entry out/main/vrm.js",
+    "dev:vrm:preview": "electron-vite dev --entry out/main/vrm.js -- --preview",
     "check": "tsc --noEmit",
     "format": "prettier --write app src electron.vite.config.ts",
     "format:check": "prettier --check app src electron.vite.config.ts",

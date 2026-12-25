@@ -5,13 +5,16 @@ import { AudioLines, CodeXml, MessageCircleQuestionMark, Pointer, Square } from 
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { Button } from '~/components/ui/button';
+import { cn } from '~/lib/utils';
 import { faceOptions, separateMouthShapes } from '~/lib/vrm/face';
 import { createPoseController, type PoseState } from '~/lib/vrm/pose';
 import '../app.css';
 
+const desktop = new URLSearchParams(window.location.search).has('desktop');
+
 function VrmViewer() {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const [message, setMessage] = useState('모델을 불러오고 있어요.');
+  const [message, setMessage] = useState(desktop ? '' : '모델을 불러오고 있어요.');
   const [preview, setPreview] = useState<PoseState>({
     pose: 'idle',
     expression: 'neutral',
@@ -113,7 +116,7 @@ function VrmViewer() {
           modelHeight * 0.4,
         );
         // 키보드 아래로 나온 팔꿈치까지 버튼에 가리지 않도록 여유를 두도록 설정
-        const controlsHeight = width < 360 ? 150 : width < 800 ? 110 : 72;
+        const controlsHeight = desktop ? 0 : width < 360 ? 150 : width < 800 ? 110 : 72;
         const available = Math.max(0.5, 0.96 - controlsHeight / height);
         const elbowMargin = 0.015;
         focusHeight = Math.max(
@@ -197,13 +200,19 @@ function VrmViewer() {
   }, []);
 
   return (
-    <main className='relative grid h-screen place-items-center bg-[radial-gradient(ellipse_at_50%_40%,#364947,#111618)]'>
+    <main
+      className={cn(
+        'relative grid h-screen place-items-center',
+        !desktop && 'bg-[radial-gradient(ellipse_at_50%_40%,#364947,#111618)]',
+      )}
+    >
       <canvas ref={canvas} className='absolute inset-0 size-full' aria-label='VRM Model' />
-      {message ? (
-        <p role='status' className='p-6 text-center'>
+      {message && (
+        <p role='status' className='relative rounded-xl bg-neutral-950/85 p-4 text-center'>
           {message}
         </p>
-      ) : (
+      )}
+      {!desktop && !message && (
         // 표정 버튼 그룹 (임시 버튼, 추후 자동화)
         <div className='absolute bottom-4 flex max-w-[96%] flex-wrap items-center justify-center gap-2 rounded-2xl border border-white/10 bg-neutral-950/85 p-1.5 shadow-lg backdrop-blur-md max-[500px]:[&_svg]:hidden max-[500px]:[&>button]:px-1.5'>
           <div
