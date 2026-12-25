@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { VRMLoaderPlugin, VRMUtils, type VRM } from '@pixiv/three-vrm';
-import { AudioLines, MessageCircleQuestionMark, Square } from 'lucide-react';
+import { AudioLines, CodeXml, MessageCircleQuestionMark, Square } from 'lucide-react';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { Button } from '~/components/ui/button';
@@ -11,6 +11,8 @@ import {
   separateMouthShapes,
   type FacePreview,
 } from '~/lib/vrmFace';
+import { applyFocusPose, updateReadingGaze } from '~/lib/vrmFocus';
+import { createKeyboard } from '~/lib/vrmKeyboard';
 import { applyThinkingPose } from '~/lib/vrmThinking';
 import '../app.css';
 
@@ -22,8 +24,14 @@ function breathAt(elapsedMs: number) {
     : 1 - THREE.MathUtils.smoothstep(time, 1800, 4400);
 }
 
-// 기본 자세에 호흡과 고민 동작을 더한다.
-function applyPose(vrm: VRM, headTurn: THREE.Vector2, elapsedMs = 0, thinkingProgress = 0) {
+// 기본 자세에 호흡과 동작을 더한다.
+function applyPose(
+  vrm: VRM,
+  headTurn: THREE.Vector2,
+  elapsedMs = 0,
+  thinkingProgress = 0,
+  focusProgress = 0,
+) {
   const bones = vrm.humanoid.normalizedHumanBones;
   const breath = breathAt(elapsedMs);
   const lift = 2 * breath;
@@ -43,14 +51,14 @@ function applyPose(vrm: VRM, headTurn: THREE.Vector2, elapsedMs = 0, thinkingPro
   // 어깨가 올라갈 때 위팔 각도를 보정해 손이 옆으로 벌어지지 않게 함
   bones.leftShoulder?.node.rotation.set(0, 0, shoulder);
   bones.rightShoulder?.node.rotation.set(0, 0, -shoulder);
-  bones.leftUpperArm.node.rotation.z = upperArm;
+  bones.leftUpperArm.node.rotation.set(0, 0, upperArm, 'ZYX');
   bones.rightUpperArm.node.rotation.z = -upperArm;
-  bones.leftLowerArm.node.rotation.y = -elbow;
+  bones.leftLowerArm.node.rotation.set(0, -elbow, 0, 'ZYX');
   bones.rightLowerArm.node.rotation.y = elbow;
-  bones.leftHand.node.rotation.z = wrist;
+  bones.leftHand.node.rotation.set(0, 0, wrist, 'ZYX');
   bones.rightHand.node.rotation.z = -wrist;
   applyThinkingPose(vrm, thinkingProgress);
-  vrm.humanoid.update();
+  applyFocusPose(vrm, focusProgress);
 }
 
 function VrmViewer() {
@@ -58,11 +66,12 @@ function VrmViewer() {
   const [message, setMessage] = useState('모델을 불러오고 있어요.');
   // 표정 상태
   const [preview, setPreview] = useState<FacePreview>({ expression: 'neutral', speaking: false });
-  const [thinking, setThinking] = useState(false);
-  const readPreview = useEffectEvent(() => ({ face: preview, thinking }));
+  const [motion, setMotion] = useState<'idle' | 'thinking' | 'focus'>('idle');
+  const readPreview = useEffectEvent(() => ({ face: preview, motion }));
 
   useEffect(() => {
     const surface = canvas.current!;
+    const scene = new THREE.Scene();
     let disposed = false;
     let renderer: THREE.WebGLRenderer | undefined;
     let observer: ResizeObserver | undefined;
@@ -83,10 +92,10 @@ function VrmViewer() {
       separateMouthShapes(vrm);
       // 얼굴의 수백 개 셰이프키를 VRM 표정 단위로 합쳐 GPU 사용량을 줄인다.
       VRMUtils.combineMorphs(vrm);
-      const scene = new THREE.Scene();
+      const keyboard = createKeyboard(vrm);
       const light = new THREE.DirectionalLight(0xffffff, 1.4);
       light.position.set(1, 2, 3);
-      scene.add(vrm.scene, light, new THREE.AmbientLight(0xffffff, 0.85));
+      scene.add(vrm.scene, keyboard.mesh, light, new THREE.AmbientLight(0xffffff, 0.85));
 
       const view = new THREE.WebGLRenderer({ canvas: surface, alpha: true, antialias: true });
       renderer = view;
@@ -102,6 +111,7 @@ function VrmViewer() {
       const eyes = new THREE.Vector2();
       const headTurn = new THREE.Vector2();
       applyPose(vrm, headTurn);
+      vrm.humanoid.update();
 
       // 정면을 볼 때의 눈높이를 기준으로 커서 방향을 계산
       const eyeY = vrm.humanoid.getRawBoneNode('leftEye')?.getWorldPosition(new THREE.Vector3()).y;
@@ -117,32 +127,51 @@ function VrmViewer() {
 
       const camera = new THREE.OrthographicCamera();
       camera.position.set(center.x, bounds.max.y, center.z + 3);
-      const render = () => view.render(scene, camera);
+      let focusProgress = 0;
+      let aspect = 1;
+      let idleHeight = 0;
+      let focusHeight = 0;
 
-      function resize() {
-        const { clientWidth: width, clientHeight: height } = surface;
-        if (!width || !height) return;
-        const aspect = width / height;
-        const portraitHeight = THREE.MathUtils.clamp(
-          gestureWidth / aspect,
-          modelHeight * 0.28,
-          modelHeight * 0.4,
-        );
+      function render() {
+        const zoom = THREE.MathUtils.smoothstep(focusProgress, 0, 1);
+        const portraitHeight = THREE.MathUtils.lerp(idleHeight, focusHeight, zoom);
         camera.top = portraitHeight * 0.04;
         if (eyeY !== undefined) eyeLevel = (bounds.max.y + camera.top - eyeY) / portraitHeight;
         camera.bottom = camera.top - portraitHeight;
         camera.right = (portraitHeight * aspect) / 2;
         camera.left = -camera.right;
         camera.updateProjectionMatrix();
+        view.render(scene, camera);
+      }
+
+      function resize() {
+        const { clientWidth: width, clientHeight: height } = surface;
+        if (!width || !height) return;
+        aspect = width / height;
+        idleHeight = THREE.MathUtils.clamp(
+          gestureWidth / aspect,
+          modelHeight * 0.28,
+          modelHeight * 0.4,
+        );
+        // 키보드 아래로 나온 팔꿈치까지 버튼에 가리지 않도록 여유를 둔다.
+        const controlsHeight = width < 680 ? 110 : 72;
+        const available = Math.max(0.5, 0.96 - controlsHeight / height);
+        const elbowMargin = 0.015;
+        focusHeight = Math.max(
+          idleHeight,
+          (bounds.max.y - keyboard.bottom + elbowMargin) / available,
+          keyboard.width / aspect,
+        );
         view.setSize(width, height, false);
         render();
       }
 
-      // 호흡, 시선, 표정을 같은 프레임에 반영하고 초당 최대 30번만 그린다.
+      // 호흡, 시선, 표정을 같은 프레임에 반영
       const updateFace = createFaceUpdater(vrm);
       const start = performance.now();
       let lastFrame = start;
       let thinkingProgress = 0;
+      let readingMs = 0;
       function animate(now: number) {
         frame = requestAnimationFrame(animate);
         if (now - lastFrame < 1000 / 30) return;
@@ -150,19 +179,29 @@ function VrmViewer() {
         lastFrame = now;
         const elapsed = now - start;
 
-        // 고민할 때만 커서 대신 왼쪽 위를 본다. 중간에 취소해도 현재 자세에서 돌아온다.
+        // 동작을 바꿔도 현재 자세에서 부드럽게 이어지도록 설정
         const state = readPreview();
-        const step = state.thinking ? delta / 0.85 : -delta / 0.7;
-        thinkingProgress = THREE.MathUtils.clamp(thinkingProgress + step, 0, 1);
-        if (state.thinking) target.set(-0.45, -0.65);
+        const thinking = state.motion === 'thinking';
+        const focusing = state.motion === 'focus';
+        const thinkingStep = thinking ? delta / 0.85 : -delta / 0.7;
+        const focusStep = focusing ? delta / 0.6 : -delta / 0.5;
+        thinkingProgress = THREE.MathUtils.clamp(thinkingProgress + thinkingStep, 0, 1);
+        focusProgress = THREE.MathUtils.clamp(focusProgress + focusStep, 0, 1);
+
+        if (focusProgress > 0) readingMs += delta * 1000;
+        else readingMs = 0;
+        if (thinking) target.set(-0.45, -0.65);
+        else if (focusing) updateReadingGaze(target, readingMs);
         else updateGazeTarget();
 
-        // 눈이 먼저 움직이고 고개는 천천히 따라온다.
+        // 눈이 먼저 움직이고 고개는 천천히 따라오도록 설정
         eyes.lerp(target, 1 - Math.exp(-18 * delta));
         headTurn.lerp(target, 1 - Math.exp(-5 * delta));
-        applyPose(vrm, headTurn, elapsed, thinkingProgress);
+        applyPose(vrm, headTurn, elapsed, thinkingProgress, focusProgress);
+        keyboard.update(focusProgress, readingMs, breathAt(elapsed));
+        vrm.humanoid.update();
         if (vrm.lookAt) {
-          // model은 시선 입력 90도를 실제 눈 회전 10도로 변환
+          // model은 시선 입력 90도를 실제 눈 회전 10도로 변환하도록 설정
           vrm.lookAt.yaw = eyes.x * 80;
           vrm.lookAt.pitch = eyes.y * 55;
           vrm.lookAt.update(delta);
@@ -191,7 +230,7 @@ function VrmViewer() {
       disposed = true;
       cancelAnimationFrame(frame);
       observer?.disconnect();
-      if (avatar) VRMUtils.deepDispose(avatar.scene);
+      VRMUtils.deepDispose(scene);
       renderer?.dispose();
     };
   }, []);
@@ -205,8 +244,12 @@ function VrmViewer() {
         </p>
       ) : (
         // 표정 버튼 그룹 (임시 버튼, 추후 자동화)
-        <div className='absolute bottom-4 flex max-w-[96%] flex-wrap items-center justify-center gap-2 rounded-2xl border border-white/10 bg-neutral-950/85 p-1.5 shadow-lg backdrop-blur-md'>
-          <div role='group' aria-label='표정' className='flex flex-wrap justify-center gap-0.5'>
+        <div className='absolute bottom-4 flex max-w-[96%] flex-wrap items-center justify-center gap-2 rounded-2xl border border-white/10 bg-neutral-950/85 p-1.5 shadow-lg backdrop-blur-md max-[400px]:[&>button]:px-1.5'>
+          <div
+            role='group'
+            aria-label='표정'
+            className='flex flex-wrap justify-center gap-0.5 max-[680px]:w-full'
+          >
             {faceOptions.map(({ name, label }) => (
               <Button
                 key={name}
@@ -223,12 +266,22 @@ function VrmViewer() {
           <Button
             size='sm'
             variant='secondary'
-            aria-pressed={thinking}
-            onClick={() => setThinking(!thinking)}
+            aria-pressed={motion === 'thinking'}
+            onClick={() => setMotion(motion === 'thinking' ? 'idle' : 'thinking')}
             className='rounded-xl px-3 aria-pressed:bg-primary/20 aria-pressed:text-primary'
           >
             <MessageCircleQuestionMark />
             고민하기
+          </Button>
+          <Button
+            size='sm'
+            variant='secondary'
+            aria-pressed={motion === 'focus'}
+            onClick={() => setMotion(motion === 'focus' ? 'idle' : 'focus')}
+            className='rounded-xl px-3 aria-pressed:bg-primary/20 aria-pressed:text-primary'
+          >
+            <CodeXml />
+            집중하기
           </Button>
           <Button
             size='sm'
