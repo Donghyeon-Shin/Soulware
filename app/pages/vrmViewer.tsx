@@ -4,6 +4,7 @@ import { VRMLoaderPlugin, VRMUtils, type VRM } from '@pixiv/three-vrm';
 import { AudioLines, CodeXml, MessageCircleQuestionMark, Pointer, Square } from 'lucide-react';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import AvatarControls from '~/components/layout/avatarControls';
 import { Button } from '~/components/ui/button';
 import { cn } from '~/lib/utils';
 import { faceOptions, separateMouthShapes } from '~/lib/vrm/face';
@@ -14,6 +15,7 @@ const desktop = new URLSearchParams(window.location.search).has('desktop');
 
 function VrmViewer() {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const [size, setSize] = useState<Electron.Size & { percent: number }>();
   const [message, setMessage] = useState(desktop ? '' : '모델을 불러오고 있어요.');
   const [preview, setPreview] = useState<PoseState>({
     pose: 'idle',
@@ -21,6 +23,14 @@ function VrmViewer() {
     speaking: false,
   });
   const readPreview = useEffectEvent(() => preview);
+
+  useEffect(() => {
+    if (desktop) window.vrmWindow.scale('current').then(setSize);
+  }, []);
+
+  async function resizeAvatar(action: 'larger' | 'smaller' | 'reset') {
+    setSize(await window.vrmWindow.scale(action));
+  }
 
   // 자세 토글
   function togglePose(pose: PoseState['pose']) {
@@ -35,12 +45,14 @@ function VrmViewer() {
 
   useEffect(() => {
     const surface = canvas.current!;
+    const container = surface.parentElement!;
     const scene = new THREE.Scene();
     let disposed = false;
     let renderer: THREE.WebGLRenderer | undefined;
     let observer: ResizeObserver | undefined;
     let avatar: VRM | undefined;
     let frame = 0;
+    let zoomFrame = 0;
     let timer = 0;
 
     async function showModel() {
@@ -106,9 +118,12 @@ function VrmViewer() {
         view.render(scene, camera);
       }
 
+      let visibleWidth = 0;
+
       function resize() {
-        const { clientWidth: width, clientHeight: height } = surface;
+        const { clientWidth: width, clientHeight: height } = container;
         if (!width || !height) return;
+        if (desktop && width === visibleWidth && !zoomFrame) return;
         aspect = width / height;
         idleHeight = THREE.MathUtils.clamp(
           gestureWidth / aspect,
@@ -126,8 +141,49 @@ function VrmViewer() {
         );
         // 양옆으로 뻗은 검지와 아래로 내린 손까지 화면에 담는다.
         pointingHeight = Math.max(idleHeight, 0.62 / available, 0.76 / aspect);
-        view.setSize(width, height, false);
+        if (desktop && visibleWidth) return zoomTo(width, height);
+        visibleWidth = width;
+        view.setSize(width, height);
         render();
+      }
+
+      function zoomTo(width: number, height: number) {
+        // 연달아 확대해도 캔버스를 매번 다시 만들지 않도록 전환 동안만 창 전체를 쓴다.
+        const continuing = zoomFrame !== 0;
+        cancelAnimationFrame(zoomFrame);
+        if (width > surface.clientWidth) view.setSize(window.innerWidth, window.innerHeight);
+        const { clientWidth: canvasWidth, clientHeight: canvasHeight } = surface;
+        const from = visibleWidth;
+        const start = performance.now();
+
+        function zoom(now: number) {
+          const t = THREE.MathUtils.clamp((now - start) / 240, 0, 1);
+          if (t === 1) {
+            zoomFrame = 0;
+            visibleWidth = width;
+            if (canvasWidth !== width || canvasHeight !== height) view.setSize(width, height);
+            render();
+            return;
+          }
+
+          // 연타할 때는 현재 크기에서 바로 이어가고, 마지막에만 감속한다.
+          const progress = continuing ? t * (2 - t) : THREE.MathUtils.smoothstep(t, 0, 1);
+          visibleWidth = THREE.MathUtils.lerp(from, width, progress);
+          const visibleHeight = visibleWidth / aspect;
+          // 왼쪽 아래를 고정하고 카메라에서 소수점 단위까지 확대한다.
+          camera.setViewOffset(
+            visibleWidth,
+            visibleHeight,
+            0,
+            visibleHeight - canvasHeight,
+            canvasWidth,
+            canvasHeight,
+          );
+          render();
+          camera.clearViewOffset();
+          zoomFrame = requestAnimationFrame(zoom);
+        }
+        zoom(start);
       }
 
       const start = performance.now();
@@ -168,14 +224,15 @@ function VrmViewer() {
           eyeLevel,
           camera,
         });
-        render();
+        // 확대·축소 중에는 zoom이 화면 주사율에 맞춰 그린다. 물리 계산 주기는 유지한다.
+        if (!zoomFrame) render();
         // 고주사율 화면에서도 다음 프레임 직전까지는 쉬고, 마지막 10ms만 화면 갱신에 맞춘다.
         timer = window.setTimeout(requestFrame, nextFrame - performance.now() - 10);
       }
 
       resize();
       observer = new ResizeObserver(resize);
-      observer.observe(surface);
+      observer.observe(container);
       requestFrame();
       setMessage('');
     }
@@ -193,6 +250,7 @@ function VrmViewer() {
       disposed = true;
       window.clearTimeout(timer);
       cancelAnimationFrame(frame);
+      cancelAnimationFrame(zoomFrame);
       observer?.disconnect();
       VRMUtils.deepDispose(scene);
       renderer?.dispose();
@@ -202,11 +260,14 @@ function VrmViewer() {
   return (
     <main
       className={cn(
-        'relative grid h-screen place-items-center',
+        'grid place-items-center',
+        desktop ? 'absolute bottom-0 left-0' : 'relative h-screen',
         !desktop && 'bg-[radial-gradient(ellipse_at_50%_40%,#364947,#111618)]',
       )}
+      style={size && { width: size.width, height: size.height }}
     >
-      <canvas ref={canvas} className='absolute inset-0 size-full' aria-label='VRM Model' />
+      <canvas ref={canvas} className='absolute bottom-0 left-0' aria-label='VRM Model' />
+      {desktop && size && <AvatarControls percent={size.percent} onResize={resizeAvatar} />}
       {message && (
         <p role='status' className='relative rounded-xl bg-neutral-950/85 p-4 text-center'>
           {message}

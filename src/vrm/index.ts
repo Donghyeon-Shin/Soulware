@@ -1,6 +1,7 @@
 import { app, BrowserWindow, net, protocol, screen } from 'electron';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { desktopWindowOptions, setupDesktopWindow } from './desktopWindow';
 import { createPointingRing } from './pointingRing';
 
 protocol.registerSchemesAsPrivileged([
@@ -10,7 +11,7 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
-function trackCursor(win: BrowserWindow, pageURL: string) {
+function trackCursor(win: BrowserWindow, pageURL: string, getBounds: () => Electron.Rectangle) {
   const updateRing = createPointingRing(win, pageURL);
   let last: Electron.Point | undefined;
   win.webContents.on('did-finish-load', () => {
@@ -25,7 +26,7 @@ function trackCursor(win: BrowserWindow, pageURL: string) {
 
     // 커서와 창 모두 같은 단위(DIP)다. 창 밖에서는 0보다 작거나 1보다 커진다.
     const cursor = screen.getCursorScreenPoint();
-    const bounds = win.getContentBounds();
+    const bounds = getBounds();
     if (!bounds.width || !bounds.height) return updateRing();
     // 마우스가 정지해 있어도 가리키는 대상이나 창 위치는 바뀔 수 있다.
     updateRing(cursor, bounds);
@@ -38,29 +39,6 @@ function trackCursor(win: BrowserWindow, pageURL: string) {
   }, 1000 / 30);
 
   win.once('closed', () => clearInterval(timer));
-}
-
-// 데스크탑 창 위치 설정
-function desktopWindowOptions() {
-  const { workArea } = screen.getPrimaryDisplay();
-  // 고개를 돌릴 때 양쪽 머리카락이 흔들릴 여백도 포함
-  const width = Math.min(560, workArea.width);
-  const height = Math.min(360, workArea.height);
-
-  // 상반신이 작업 표시줄 바로 위에서 끝나도록 배치
-  return {
-    width,
-    height,
-    x: workArea.x,
-    y: workArea.y + workArea.height - height,
-    frame: false,
-    transparent: true,
-    backgroundColor: '#00000000',
-    hasShadow: false,
-    resizable: false,
-    alwaysOnTop: true,
-    show: false,
-  };
 }
 
 app.whenReady().then(() => {
@@ -98,13 +76,10 @@ app.whenReady().then(() => {
       contextIsolation: true,
     },
   });
-  if (desktop) {
-    win.setIgnoreMouseEvents(true);
-    win.once('ready-to-show', () => win.showInactive());
-  }
+  const getBounds = desktop ? setupDesktopWindow(win, page.href) : () => win.getContentBounds();
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event) => event.preventDefault());
-  trackCursor(win, page.href);
+  trackCursor(win, page.href, getBounds);
   win.loadURL(page.href);
 });
 
