@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { VRMLoaderPlugin, VRMUtils, type VRM } from '@pixiv/three-vrm';
-import { AudioLines, CodeXml, MessageCircleQuestionMark, Square } from 'lucide-react';
+import { AudioLines, CodeXml, MessageCircleQuestionMark, Pointer, Square } from 'lucide-react';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { Button } from '~/components/ui/button';
@@ -75,10 +75,15 @@ function VrmViewer() {
       let aspect = 1;
       let idleHeight = 0;
       let focusHeight = 0;
+      let pointingHeight = 0;
 
       function render() {
         const zoom = THREE.MathUtils.smoothstep(pose.focusProgress, 0, 1);
-        const portraitHeight = THREE.MathUtils.lerp(idleHeight, focusHeight, zoom);
+        const portraitHeight = THREE.MathUtils.lerp(
+          THREE.MathUtils.lerp(idleHeight, focusHeight, zoom),
+          pointingHeight,
+          THREE.MathUtils.smoothstep(pose.pointingProgress, 0, 1),
+        );
         camera.top = portraitHeight * 0.04;
         if (eyeY !== undefined) eyeLevel = (bounds.max.y + camera.top - eyeY) / portraitHeight;
         camera.bottom = camera.top - portraitHeight;
@@ -98,7 +103,7 @@ function VrmViewer() {
           modelHeight * 0.4,
         );
         // 키보드 아래로 나온 팔꿈치까지 버튼에 가리지 않도록 여유를 두도록 설정
-        const controlsHeight = width < 680 ? 110 : 72;
+        const controlsHeight = width < 360 ? 150 : width < 800 ? 110 : 72;
         const available = Math.max(0.5, 0.96 - controlsHeight / height);
         const elbowMargin = 0.015;
         focusHeight = Math.max(
@@ -106,6 +111,8 @@ function VrmViewer() {
           (bounds.max.y - keyboard.bottom + elbowMargin) / available,
           keyboard.width / aspect,
         );
+        // 양옆으로 뻗은 검지와 아래로 내린 손까지 화면에 담는다.
+        pointingHeight = Math.max(idleHeight, 0.62 / available, 0.76 / aspect);
         view.setSize(width, height, false);
         render();
       }
@@ -123,6 +130,7 @@ function VrmViewer() {
           delta,
           cursor: window.vrmCursor.getPosition(),
           eyeLevel,
+          camera,
         });
         render();
       }
@@ -161,11 +169,11 @@ function VrmViewer() {
         </p>
       ) : (
         // 표정 버튼 그룹 (임시 버튼, 추후 자동화)
-        <div className='absolute bottom-4 flex max-w-[96%] flex-wrap items-center justify-center gap-2 rounded-2xl border border-white/10 bg-neutral-950/85 p-1.5 shadow-lg backdrop-blur-md max-[400px]:[&>button]:px-1.5'>
+        <div className='absolute bottom-4 flex max-w-[96%] flex-wrap items-center justify-center gap-2 rounded-2xl border border-white/10 bg-neutral-950/85 p-1.5 shadow-lg backdrop-blur-md max-[500px]:[&_svg]:hidden max-[500px]:[&>button]:px-1.5'>
           <div
             role='group'
             aria-label='표정'
-            className='flex flex-wrap justify-center gap-0.5 max-[680px]:w-full'
+            className='flex flex-wrap justify-center gap-0.5 max-[800px]:w-full'
           >
             {faceOptions.map(({ name, label }) => (
               <Button
@@ -202,9 +210,19 @@ function VrmViewer() {
           </Button>
           <Button
             size='sm'
+            variant='secondary'
+            aria-pressed={preview.pose === 'pointing'}
+            onClick={() => togglePose('pointing')}
+            className='rounded-xl px-3 aria-pressed:bg-primary/20 aria-pressed:text-primary'
+          >
+            <Pointer />
+            가리키기
+          </Button>
+          <Button
+            size='sm'
             aria-pressed={preview.speaking}
             onClick={() => setPreview({ ...preview, speaking: !preview.speaking })}
-            className='w-33 rounded-xl font-semibold'
+            className='w-33 rounded-xl font-semibold max-[500px]:w-auto'
           >
             {preview.speaking ? <Square className='size-3.5 fill-current' /> : <AudioLines />}
             {preview.speaking ? '말하기 중지' : '말하기 테스트'}
