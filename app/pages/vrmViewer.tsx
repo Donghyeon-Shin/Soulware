@@ -5,15 +5,29 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import '../app.css';
 
+// 들숨 1.8초, 날숨 2.6초. 숨을 내쉬면 기본 자세로
+function breathAt(elapsedMs: number) {
+  const time = Math.max(0, elapsedMs) % 4400;
+  return time < 1800
+    ? THREE.MathUtils.smoothstep(time, 0, 1800)
+    : 1 - THREE.MathUtils.smoothstep(time, 1800, 4400);
+}
+
 // 기본 자세
-function applyIdlePose(vrm: VRM) {
+function applyIdlePose(vrm: VRM, elapsedMs = 0) {
   const bones = vrm.humanoid.normalizedHumanBones;
-  const shoulder = THREE.MathUtils.degToRad(6);
-  const upperArm = THREE.MathUtils.degToRad(68);
+  const breath = breathAt(elapsedMs);
+  const lift = 2 * breath;
+  const shoulder = THREE.MathUtils.degToRad(6 - lift);
+  const upperArm = THREE.MathUtils.degToRad(68 + lift);
   const elbow = THREE.MathUtils.degToRad(12);
   const wrist = THREE.MathUtils.degToRad(16);
 
-  // 어깨를 살짝 내리고 팔꿈치는 몸 앞쪽으로 굽힘
+  // 가슴이 움직이면 머리는 조금 늦게 따라오며 시선을 유지
+  if (bones.chest) bones.chest.node.rotation.x = THREE.MathUtils.degToRad(-1.2 * breath);
+  bones.head.node.rotation.x = THREE.MathUtils.degToRad(0.8 * breathAt(elapsedMs - 180));
+
+  // 어깨가 올라갈 때 위팔 각도를 보정해 손이 옆으로 벌어지지 않게 함
   bones.leftShoulder?.node.rotation.set(0, 0, shoulder);
   bones.rightShoulder?.node.rotation.set(0, 0, -shoulder);
   bones.leftUpperArm.node.rotation.z = upperArm;
@@ -26,44 +40,28 @@ function applyIdlePose(vrm: VRM) {
 }
 
 // 눈 깜빡임
-function startBlinking(vrm: VRM, render: () => void) {
+function createBlinkUpdater(vrm: VRM) {
   const expressions = vrm.expressionManager;
   if (!expressions?.getExpression('blink')) return;
 
   const closeMs = 90;
   const openAt = closeMs + 40;
   const endMs = openAt + 150;
-  let timer = 0;
-  let frame = 0;
+  const blinkDelay = () => THREE.MathUtils.randInt(2500, 5500);
+  let nextBlink = blinkDelay();
 
-  function scheduleBlink() {
-    // 2.5초 ~ 5.5초 랜덤 대기
-    timer = window.setTimeout(blink, THREE.MathUtils.randInt(2500, 5500));
-  }
+  return (elapsedMs: number) => {
+    const elapsed = elapsedMs - nextBlink;
+    if (elapsed < 0) return;
 
-  const blink = () => {
-    const start = performance.now();
-    const animate = (now: number) => {
-      // 눈을 빠르게 감고 잠시 멈춘 뒤 조금 더 천천히 뜨는 애니메이션
-      const elapsed = now - start;
-      const weight =
-        elapsed < closeMs
-          ? THREE.MathUtils.smoothstep(elapsed, 0, closeMs)
-          : 1 - THREE.MathUtils.smoothstep(elapsed, openAt, endMs);
-      expressions.setValue('blink', weight);
-      expressions.update();
-      render();
-
-      if (elapsed < endMs) frame = requestAnimationFrame(animate);
-      else scheduleBlink();
-    };
-    frame = requestAnimationFrame(animate);
-  };
-
-  scheduleBlink();
-  return () => {
-    window.clearTimeout(timer); // 타이머 초기화
-    cancelAnimationFrame(frame); // 애니메이션 취소
+    // 눈을 빠르게 감고 잠시 멈춘 뒤 조금 더 천천히 뜨는 애니메이션
+    const weight =
+      elapsed < closeMs
+        ? THREE.MathUtils.smoothstep(elapsed, 0, closeMs)
+        : 1 - THREE.MathUtils.smoothstep(elapsed, openAt, endMs);
+    expressions.setValue('blink', weight);
+    expressions.update();
+    if (elapsed >= endMs) nextBlink = elapsedMs + blinkDelay();
   };
 }
 
@@ -77,7 +75,7 @@ function VrmViewer() {
     let renderer: THREE.WebGLRenderer | undefined;
     let observer: ResizeObserver | undefined;
     let avatar: VRM | undefined;
-    let stopBlinking: (() => void) | undefined;
+    let frame = 0;
 
     async function showModel() {
       const loader = new GLTFLoader();
@@ -129,10 +127,24 @@ function VrmViewer() {
         render();
       }
 
+      // 호흡과 눈 깜빡임을 같은 프레임에 반영하고 초당 최대 30번만 그린다.
+      const updateBlink = createBlinkUpdater(vrm);
+      const start = performance.now();
+      let lastFrame = start;
+      function animate(now: number) {
+        frame = requestAnimationFrame(animate);
+        if (now - lastFrame < 1000 / 30) return;
+        lastFrame = now;
+        const elapsed = now - start;
+        applyIdlePose(vrm, elapsed);
+        updateBlink?.(elapsed);
+        render();
+      }
+
       resize();
       observer = new ResizeObserver(resize);
       observer.observe(surface);
-      stopBlinking = startBlinking(vrm, render);
+      frame = requestAnimationFrame(animate);
       setMessage('');
     }
 
@@ -147,7 +159,7 @@ function VrmViewer() {
     });
     return () => {
       disposed = true;
-      stopBlinking?.();
+      cancelAnimationFrame(frame);
       observer?.disconnect();
       if (avatar) VRMUtils.deepDispose(avatar.scene);
       renderer?.dispose();
