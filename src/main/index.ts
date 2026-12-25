@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { defaultExpression, isExpression } from '../../app/lib/status/expression';
 import { isTaskContext } from '../../app/lib/transcript';
+import { checkCodexLogin } from '../codex';
 import { createTaskManager } from '../task';
 import { analyzeTask } from '../task/analyze';
 import { createVrmWindow } from '../vrm';
@@ -24,7 +25,7 @@ app.whenReady().then(() => {
     minWidth: 420,
     minHeight: 610,
     title: 'Soulware',
-    show: false, // 처음에는 아바타만 표시하고, 조작바에서 음성 패널을 연다.
+    show: false, // 처음에는 아바타만 표시하고, 조작바에서 음성 패널 열기
     frame: false,
     backgroundColor: '#0a0a0a',
     webPreferences: {
@@ -67,6 +68,21 @@ app.whenReady().then(() => {
     );
   }
 
+  // 같은 창에서 동시에 여러 App Server를 띄우지 않음
+  let codexCheck: AbortController | undefined;
+  ipc.handle('codex:check-login', async (event) => {
+    if (!isAppFrame(event) || codexCheck) return 'failed';
+    codexCheck = new AbortController();
+    try {
+      return await checkCodexLogin(app.getVersion(), codexCheck.signal);
+    } finally {
+      codexCheck = undefined;
+    }
+  });
+  win.webContents.on('did-start-loading', () => codexCheck?.abort());
+  win.webContents.on('render-process-gone', () => codexCheck?.abort());
+  win.once('closed', () => codexCheck?.abort());
+
   let pendingSession: AbortController | undefined;
   let taskManager: ReturnType<typeof createTaskManager> | undefined;
   let taskController = new AbortController();
@@ -107,7 +123,7 @@ app.whenReady().then(() => {
       context.recentConversation, // 최근 대화 내역
     );
     const result = { id: task.id, number: task.number, status: task.status };
-    // 개발 모드에서만 실제로 등록된 원문과 대화를 확인할 수 있다.
+    // 개발 모드에서만 실제로 등록된 원문과 대화를 확인할 수 있음
     if (!app.isPackaged && devURL) {
       const { originalRequest, recentConversation } = task;
       return { ...result, debugContext: { originalRequest, recentConversation } };
@@ -115,7 +131,7 @@ app.whenReady().then(() => {
     return result;
   });
 
-  // 마지막 확인 질문은 답변을 해석할 단서로만 사용한다.
+  // 마지막 확인 질문은 답변을 해석할 단서로만 사용
   ipc.handle('task:analyze', async (event, id: unknown, lastQuestionId: unknown) => {
     if (!isAppFrame(event) || !openai || !taskManager || typeof id !== 'string') return;
     if (lastQuestionId !== undefined && typeof lastQuestionId !== 'string') return;
@@ -126,14 +142,14 @@ app.whenReady().then(() => {
       if (manager !== taskManager && previous && !previous.changedBy) {
         return [{ id, number: previous.number, status: 'cancelled' }];
       }
-      return []; // 다른 위임이 중단한 분석은 그 위임의 응답에서 이미 갱신한다.
+      return []; // 다른 위임이 중단한 분석은 그 위임의 응답에서 이미 갱신
     }
 
-    // 이번 위임과 이 위임이 바꾼 기존 작업을 함께 갱신한다.
+    // 이번 위임과 이 위임이 바꾼 기존 작업을 함께 갱신
     const changed = manager.list().filter((item) => item.changedBy?.number === task.number);
     return [task, ...changed].map(
       ({ id, number, status, changedBy, analysis, question, result, error }) => {
-        // 분석 원문은 개발 모드에만 전달하고, 선택된 도구는 이벤트 로그에도 표시한다.
+        // 분석 원문은 개발 모드에만 전달하고, 선택된 도구는 이벤트 로그에도 표시
         const selectedExecutor =
           status === 'analyzed' ? (analysis?.executor ?? undefined) : undefined;
         const state = { id, number, status, changedBy, question, selectedExecutor };
@@ -156,7 +172,7 @@ app.whenReady().then(() => {
   win.webContents.on('did-start-loading', disconnectLive);
   win.webContents.on('render-process-gone', disconnectLive);
 
-  // 현재 앱의 메인 화면에서 요청한 마이크만 허용한다.
+  // 현재 앱의 메인 화면에서 요청한 마이크만 허용
   // 음성 권한 요청 확인
   session.setPermissionCheckHandler(
     (sender, permission, _origin, details) =>

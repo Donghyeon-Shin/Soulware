@@ -52,6 +52,7 @@ function Root() {
       <VoicePanel onEvent={addEvent} onTranscript={updateTranscript} />
       <DebugPanel
         events={events}
+        onEvent={addEvent}
         onClearEvents={clearEvents}
         onOpenTask={(id) => setSelected(previews.current.get(id))}
         transcript={transcript}

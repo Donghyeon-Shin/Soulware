@@ -1,10 +1,12 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Activity, Bot, ChevronRight, MessageSquareText, Trash2, UserRound } from 'lucide-react';
 import { Button } from '~/components/ui/button';
+import { codexLoginLabels } from '~/lib/status/codex';
 import type { TranscriptLine } from '~/lib/transcript';
 
 type DebugPanelProps = {
   events: { time: string; message: string; taskId?: string }[];
+  onEvent: (message: string) => void;
   onClearEvents: () => void;
   onOpenTask: (id: string) => void;
   transcript: TranscriptLine[];
@@ -34,14 +36,28 @@ function useLogScroll(visible: boolean, entries: unknown[]) {
 
 export default function DebugPanel({
   events,
+  onEvent,
   onClearEvents,
   onOpenTask,
   transcript,
   onClearTranscript,
 }: DebugPanelProps) {
   const [showChat, setShowChat] = useState(false);
+  const [checkingCodex, setCheckingCodex] = useState(false);
   const log = useLogScroll(!showChat, events);
   const chat = useLogScroll(showChat, transcript);
+
+  async function checkCodex() {
+    setCheckingCodex(true);
+    try {
+      const status = await window.codex.checkLogin();
+      onEvent(`Codex · ${codexLoginLabels[status]}`);
+    } catch {
+      onEvent(`Codex · ${codexLoginLabels.failed}`);
+    } finally {
+      setCheckingCodex(false);
+    }
+  }
 
   return (
     <section
@@ -65,18 +81,33 @@ export default function DebugPanel({
         >
           <MessageSquareText /> 대화 기록
         </button>
-        <Button
-          id='clear'
-          variant='ghost'
-          size='icon-sm'
-          className='ml-auto size-7.5'
-          title='현재 기록 지우기'
-          aria-label='현재 기록 지우기'
-          disabled={showChat ? !transcript.length : !events.length}
-          onClick={showChat ? onClearTranscript : onClearEvents}
-        >
-          <Trash2 className='size-4.5' />
-        </Button>
+        <div className='ml-auto flex items-center gap-2'>
+          {!showChat && (
+            <Button
+              id='check-codex'
+              variant='outline'
+              size='sm'
+              className='h-7 px-2 text-xs'
+              title='Codex App Server 연결 및 ChatGPT 로그인 확인'
+              disabled={checkingCodex || !window.codex}
+              onClick={checkCodex}
+            >
+              {checkingCodex ? '확인 중…' : 'Codex 확인'}
+            </Button>
+          )}
+          <Button
+            id='clear'
+            variant='ghost'
+            size='icon-sm'
+            className='size-7.5'
+            title='현재 기록 지우기'
+            aria-label='현재 기록 지우기'
+            disabled={showChat ? !transcript.length : !events.length}
+            onClick={showChat ? onClearTranscript : onClearEvents}
+          >
+            <Trash2 className='size-4.5' />
+          </Button>
+        </div>
       </nav>
       <div
         id='log'

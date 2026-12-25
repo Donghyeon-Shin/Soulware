@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { CodexLoginStatus } from '../../app/lib/status/codex';
 import type { Expression } from '../../app/lib/status/expression';
 import type { Mouth } from '../../app/lib/vrm/lipSync';
 import type { Task, TaskContext, TaskReport } from '../task/types';
@@ -33,11 +34,17 @@ const liveSession = {
   setExpression: (expression: Expression) => ipcRenderer.send('live:expression', expression),
 };
 
+const codex = {
+  checkLogin: (): Promise<CodexLoginStatus> => ipcRenderer.invoke('codex:check-login'),
+};
+
+contextBridge.exposeInMainWorld('codex', codex);
 contextBridge.exposeInMainWorld('windowControls', windowControls);
 contextBridge.exposeInMainWorld('liveSession', liveSession);
 
 declare global {
   interface Window {
+    codex: typeof codex;
     windowControls: typeof windowControls;
     liveSession: typeof liveSession;
   }

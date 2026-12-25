@@ -8,6 +8,7 @@
     "dev:vrm": "electron-vite dev --entry out/main/vrm.js",
     "dev:vrm:preview": "electron-vite dev --entry out/main/vrm.js -- --preview",
     "test:codex": "node scripts/test-codex.mjs",
+    "test:codex:connection": "node --experimental-strip-types --test scripts/test-codex-connection.mjs",
     "test:task": "node --experimental-strip-types --test scripts/test-task.mjs",
     "check": "tsc --noEmit",
     "format": "prettier --write app src electron.vite.config.ts",
