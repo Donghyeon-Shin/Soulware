@@ -2,12 +2,13 @@ import {
   app,
   BrowserWindow,
   globalShortcut,
-  ipcMain,
   type IpcMainEvent,
   type IpcMainInvokeEvent,
 } from 'electron';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { isExpression } from '../../app/lib/vrm/expression';
+import { createVrmWindow } from '../vrm';
 import { createLiveSession, openai } from './openai';
 
 // Electron 애플리케이션 초기화
@@ -20,6 +21,7 @@ app.whenReady().then(() => {
     minWidth: 420,
     minHeight: 610,
     title: 'Soulware',
+    show: false, // 처음에는 아바타만 표시하고, 조작바에서 음성 패널을 연다.
     frame: false,
     backgroundColor: '#0a0a0a',
     webPreferences: {
@@ -29,10 +31,11 @@ app.whenReady().then(() => {
     },
   });
 
+  const { ipc, session } = win.webContents;
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event) => event.preventDefault());
-  ipcMain.on('window:minimize', () => win.minimize());
-  ipcMain.on('window:close', () => win.close());
+  ipc.on('window:minimize', () => win.minimize());
+  ipc.on('window:close', () => win.close());
 
   // 버튼 조작 Command (Ctrl + Alt + Backspace)
   const voiceShortcut = 'Ctrl+Alt+Backspace';
@@ -62,7 +65,7 @@ app.whenReady().then(() => {
   }
 
   let pendingSession: AbortController | undefined;
-  ipcMain.handle('live:connect', async (event, sdp: unknown) => {
+  ipc.handle('live:connect', async (event, sdp: unknown) => {
     if (
       !isAppFrame(event) ||
       typeof sdp !== 'string' ||
@@ -81,14 +84,12 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.on('live:cancel', (event) => {
+  ipc.on('live:cancel', (event) => {
     if (isAppFrame(event)) pendingSession?.abort();
   });
   win.webContents.on('did-start-loading', () => pendingSession?.abort());
-  win.on('closed', () => pendingSession?.abort());
 
   // 현재 앱의 메인 화면에서 요청한 마이크만 허용한다.
-  const { session } = win.webContents;
   // 음성 권한 요청 확인
   session.setPermissionCheckHandler(
     (sender, permission, _origin, details) =>
@@ -112,6 +113,38 @@ app.whenReady().then(() => {
   });
 
   win.loadURL(pageURL);
+
+  // 패널을 최소화해도 아바타는 유지하고, 패널을 닫을 때 함께 종료
+  const avatar = createVrmWindow('desktop', win);
+  win.once('closed', () => {
+    pendingSession?.abort();
+    if (!avatar.isDestroyed()) avatar.close();
+  });
+
+  // 표정 초기화
+  function resetFace() {
+    win.webContents.backgroundThrottling = true;
+    if (avatar.isDestroyed()) return;
+    avatar.webContents.send('vrm:mouth', null);
+    avatar.webContents.send('vrm:expression', 'neutral');
+  }
+  win.webContents.on('did-start-loading', resetFace);
+  win.webContents.on('render-process-gone', resetFace);
+  ipc.on('live:expression', (event, expression) => {
+    if (!isAppFrame(event) || !isExpression(expression) || avatar.isDestroyed()) return;
+    avatar.webContents.send('vrm:expression', expression);
+  });
+  ipc.on('live:mouth', (event, mouth) => {
+    if (!isAppFrame(event)) return;
+    if (mouth === null) return resetFace();
+    const { vowel, volume } = mouth ?? {};
+    if (!['aa', 'ih', 'ou', 'ee', 'oh'].includes(vowel)) return;
+    if (!Number.isFinite(volume) || volume < 0 || volume > 1) return;
+
+    // 최소화 중에도 음성 재생과 입 모양 분석 주기를 유지
+    if (win.webContents.backgroundThrottling) win.webContents.backgroundThrottling = false;
+    if (!avatar.isDestroyed()) avatar.webContents.send('vrm:mouth', { vowel, volume });
+  });
 });
 
 app.on('window-all-closed', () => app.quit());

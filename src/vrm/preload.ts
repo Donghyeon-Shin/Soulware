@@ -1,0 +1,67 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type { Expression } from '../../app/lib/vrm/expression';
+import type { Mouth } from '../../app/lib/vrm/lipSync';
+
+let expression: Expression = 'neutral';
+let lastExpressionAt = 0;
+ipcRenderer.on('vrm:expression', (_event, value: Expression) => {
+  expression = value;
+  lastExpressionAt = performance.now();
+});
+
+let mouth: Mouth | undefined;
+let lastMouthAt = 0;
+ipcRenderer.on('vrm:mouth', (_event, value: Mouth | null) => {
+  mouth = value?.volume ? value : undefined;
+  lastMouthAt = performance.now();
+});
+
+// 모델을 불러오는 동안에도 마지막 커서 위치를 유지한다.
+let position: Electron.Point | undefined;
+ipcRenderer.on('vrm:cursor', (_event, point: Electron.Point) => {
+  position = point;
+});
+
+const vrmCursor = {
+  getPosition: () => position,
+  onMove(callback: (point: Electron.Point) => void) {
+    if (position) callback(position);
+    const listener = (_event: Electron.IpcRendererEvent, point: Electron.Point) => callback(point);
+    ipcRenderer.on('vrm:cursor', listener);
+    return () => {
+      ipcRenderer.removeListener('vrm:cursor', listener);
+    };
+  },
+  setRingTarget: (target: Electron.Point | 'cursor' | null) =>
+    ipcRenderer.send('vrm:ring-target', target),
+};
+
+const vrmWindow = {
+  // 새 반응이 없으면 잠시 후 기본 표정으로 돌아간다.
+  getExpression: () => (performance.now() - lastExpressionAt < 1800 ? expression : 'neutral'),
+  // 음성 패널이 새로고침되거나 응답을 멈춰도 입이 열린 채 남지 않도록 한다.
+  getMouth: () => (performance.now() - lastMouthAt < 180 ? mouth : undefined),
+  setControlsActive: (active: boolean) => ipcRenderer.send('vrm:controls', active),
+  togglePanel: () => ipcRenderer.send('vrm:panel', 'toggle'),
+  onPanelVisibility(callback: (visible: boolean) => void) {
+    const listener = (_event: Electron.IpcRendererEvent, visible: boolean) => callback(visible);
+    ipcRenderer.on('vrm:panel-visible', listener);
+    ipcRenderer.send('vrm:panel', 'current');
+    return () => {
+      ipcRenderer.removeListener('vrm:panel-visible', listener);
+    };
+  },
+  scale: (
+    action: 'current' | 'larger' | 'smaller' | 'reset',
+  ): Promise<Electron.Size & { percent: number }> => ipcRenderer.invoke('vrm:scale', action),
+};
+
+contextBridge.exposeInMainWorld('vrmCursor', vrmCursor);
+contextBridge.exposeInMainWorld('vrmWindow', vrmWindow);
+
+declare global {
+  interface Window {
+    vrmCursor: typeof vrmCursor;
+    vrmWindow: typeof vrmWindow;
+  }
+}
