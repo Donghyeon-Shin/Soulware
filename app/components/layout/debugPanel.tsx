@@ -1,11 +1,12 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { Activity, Bot, MessageSquareText, Trash2, UserRound } from 'lucide-react';
+import { Activity, Bot, ChevronRight, MessageSquareText, Trash2, UserRound } from 'lucide-react';
 import { Button } from '~/components/ui/button';
 import type { TranscriptLine } from '~/lib/transcript';
 
 type DebugPanelProps = {
-  events: { time: string; message: string }[];
+  events: { time: string; message: string; taskId?: string }[];
   onClearEvents: () => void;
+  onOpenTask: (id: string) => void;
   transcript: TranscriptLine[];
   onClearTranscript: () => void;
 };
@@ -34,6 +35,7 @@ function useLogScroll(visible: boolean, entries: unknown[]) {
 export default function DebugPanel({
   events,
   onClearEvents,
+  onOpenTask,
   transcript,
   onClearTranscript,
 }: DebugPanelProps) {
@@ -84,12 +86,23 @@ export default function DebugPanel({
         data-empty='표시할 이벤트가 없어요.'
         hidden={showChat}
       >
-        {events.map((event, index) => (
+        {events.map(({ time, message, taskId }, index) => (
           <div key={index} className='grid grid-cols-[auto_1fr] gap-2'>
-            <span className='font-mono text-xs leading-[1.75] text-muted-foreground'>
-              {event.time}
-            </span>
-            <span className='wrap-anywhere'>{event.message}</span>
+            <span className='font-mono text-xs leading-[1.75] text-muted-foreground'>{time}</span>
+            {import.meta.env.DEV && taskId ? (
+              <button
+                className='justify-between rounded-sm text-left text-primary hover:underline underline-offset-3'
+                aria-haspopup='dialog'
+                title='이벤트 상세 보기'
+                onClick={() => onOpenTask(taskId)}
+              >
+                {/* Event 상세 보기 */}
+                <span className='wrap-anywhere'>{message}</span>
+                <ChevronRight className='size-4 shrink-0' />
+              </button>
+            ) : (
+              <span className='wrap-anywhere'>{message}</span>
+            )}
           </div>
         ))}
       </div>

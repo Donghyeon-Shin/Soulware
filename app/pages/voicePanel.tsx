@@ -3,12 +3,12 @@ import { Mic, Square } from 'lucide-react';
 import { Button } from '~/components/ui/button';
 import MicrophoneLevel from '~/components/ui/microphoneLevel';
 import Orb from '~/components/ui/orb';
-import { useLiveSession } from '~/hooks/useLiveSession';
+import { useLiveSession, type LogEvent } from '~/hooks/useLiveSession';
 import { useMicrophone } from '~/hooks/useMicrophone';
 import type { TranscriptLine } from '~/lib/transcript';
 
 type VoicePanelProps = {
-  onEvent: (message: string) => void;
+  onEvent: LogEvent;
   onTranscript: (part: TranscriptLine) => void;
 };
 

@@ -91,7 +91,7 @@ app.whenReady().then(() => {
     }
   });
 
-  // 라이브 세션별로 위임을 등록하고, 화면에는 등록 결과만 돌려줌
+  // 라이브 세션별로 위임을 등록
   ipc.handle('task:register', (event, delegationId: unknown, context: unknown) => {
     if (!isAppFrame(event) || !taskManager || !isTaskContext(context)) return;
     if (typeof delegationId !== 'string' || delegationId.length > 512 || !delegationId.trim()) {
@@ -104,7 +104,13 @@ app.whenReady().then(() => {
       context.originalRequest,
       context.recentConversation, // 최근 대화 내역
     );
-    return { id: task.id, status: task.status };
+    const result = { id: task.id, status: task.status };
+    // 개발 모드에서만 실제로 등록된 원문과 대화를 확인할 수 있다.
+    if (!app.isPackaged && devURL) {
+      const { originalRequest, recentConversation } = task;
+      return { ...result, debugContext: { originalRequest, recentConversation } };
+    }
+    return result;
   });
 
   function disconnectLive() {

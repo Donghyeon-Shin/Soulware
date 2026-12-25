@@ -16,15 +16,14 @@ const windowControls = {
   },
 };
 
+type RegisteredTask = Pick<Task, 'id' | 'status'> & { debugContext?: TaskContext };
+
 // GPT-Live 세션 통신
 const liveSession = {
   connect: (sdp: string): Promise<LiveAnswer> => ipcRenderer.invoke('live:connect', sdp),
   disconnect: () => ipcRenderer.send('live:disconnect'),
   // 작업 등록
-  registerTask: (
-    delegationId: string,
-    context: TaskContext,
-  ): Promise<Pick<Task, 'id' | 'status'> | undefined> =>
+  registerTask: (delegationId: string, context: TaskContext): Promise<RegisteredTask | undefined> =>
     ipcRenderer.invoke('task:register', delegationId, context),
   // 입 모양
   setMouth: (mouth: Mouth | null) => ipcRenderer.send('live:mouth', mouth),

@@ -2,6 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import { playResponse } from '~/lib/livePlayback';
 import { getTaskContext, type TranscriptLine } from '~/lib/transcript';
 import { createExpressionTracker } from '~/lib/vrm/expression';
+import type { Task, TaskContext } from '../../src/task/types';
+
+export type TaskPreview = TaskContext &
+  Pick<Task, 'id' | 'status'> & {
+    title: string;
+    elapsed: string;
+  };
+export type LogEvent = (message: string, task?: TaskPreview) => void;
 
 type Status = 'connecting' | 'connected' | 'closing';
 
@@ -10,7 +18,7 @@ export function useLiveSession(
   stream: MediaStream | null,
   stopMicrophone: (message?: string) => void,
   onTranscript: (part: TranscriptLine) => void,
-  onEvent: (message: string) => void,
+  onEvent: LogEvent,
 ) {
   const [status, setStatus] = useState<Status>('connecting');
   const stopSession = useRef<(() => void) | null>(null);
@@ -122,12 +130,21 @@ export function useLiveSession(
         onEvent('작업 위임 등록 실패');
         return;
       }
-      registeredCount++;
-      const seconds = (range.offsetMs / 1000).toFixed(1);
+      const title = `작업 위임 #${++registeredCount}`;
+      const elapsed = `연결 후 ${(range.offsetMs / 1000).toFixed(1)}초`;
       const request = context.originalRequest ? '원문 연결' : '원문 없음';
-      onEvent(
-        `작업 위임 #${registeredCount} 등록 · 연결 후 ${seconds}초 · ${task.status} · ${request} · 이전 대화 ${context.recentConversation.length}개`,
-      );
+      const summary = `${request} · 이전 대화 ${context.recentConversation.length}개`;
+      if (import.meta.env.DEV && task.debugContext) {
+        onEvent(`${title} 등록 · ${summary}`, {
+          ...task.debugContext,
+          id: task.id,
+          status: task.status,
+          title,
+          elapsed,
+        });
+      } else {
+        onEvent(`${title} 등록 · ${elapsed} · ${task.status} · ${summary}`);
+      }
     }
 
     events.onmessage = ({ data }) => {
