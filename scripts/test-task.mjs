@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createLiveTaskFeedback } from '../app/lib/liveTaskFeedback.ts';
 import { getTaskContext, isTaskContext } from '../app/lib/transcript.ts';
 import { analyzeTask } from '../src/task/analyze.ts';
 import { createTaskManager } from '../src/task/index.ts';
@@ -9,6 +10,7 @@ const plan = { executor: 'codex', instruction: '다운로드 폴더에서 PDF �
 // 실제 결제 없이 Responses API 호출 인자와 처리 결과를 확인한다.
 const correction = {
   intent: 'correct',
+  answerTo: null,
   targetTaskNumber: 1,
   summary: '수학의 리만 가설 검색',
   question: null,
@@ -71,10 +73,16 @@ test('앞 작업이 분석 중이어도 새 정정을 처리하고, 동일한 �
   assert.equal(manager.get(second.id), result);
 });
 
-function decide(manager, request, intent, targetTaskNumber, question = null) {
+function decide(manager, request, intent, targetTaskNumber, question = null, answerTo = null) {
   const task = manager.create(request, request);
   manager.update(task.id, { status: 'analyzing' });
-  return manager.applyAnalysis(task.id, { intent, targetTaskNumber, summary: request, question });
+  return manager.applyAnalysis(task.id, {
+    intent,
+    answerTo,
+    targetTaskNumber,
+    summary: request,
+    question,
+  });
 }
 
 test('취소는 지정한 작업만 중단하고 늦은 결과나 중복 요청은 무시한다', () => {
@@ -138,6 +146,169 @@ test('요청 원문이 없으면 과금 없이 재확인이 필요하다고 표�
   const result = await analyzeTask(null, manager, task.id, new AbortController().signal);
   assert.equal(result.status, 'clarifying');
   assert.ok(result.question);
+});
+
+function mockFeedback() {
+  const sent = [];
+  const logs = [];
+  const feedback = createLiveTaskFeedback({ send: (data) => sent.push(JSON.parse(data)) }, (line) =>
+    logs.push(line),
+  );
+  return { feedback, sent, logs };
+}
+
+test('확인 질문은 Live 위임 ID로 보내고 서버가 받은 뒤에만 답변의 단서로 쓴다', () => {
+  const { feedback, sent, logs } = mockFeedback();
+  const manager = createTaskManager();
+  const task = decide(manager, 'PDF 개수 조회', 'unknown', null, '어느 폴더에서 셀까?');
+  feedback.send(task.delegationId, [task]);
+  const event = sent[0];
+  assert.equal(event.type, 'session.commentary.append');
+  assert.equal(event.delegation_id, task.delegationId);
+  assert.notEqual(event.delegation_id, task.id);
+  assert.equal(event.content, task.question);
+  assert.equal(feedback.latestQuestion(), undefined);
+  const ack = {
+    type: 'session.commentary.appended',
+    client_event_id: event.event_id,
+    start_ms: 1200,
+  };
+  assert.equal(feedback.handle(ack), true);
+  assert.deepEqual(feedback.latestQuestion(), { id: task.id, startMs: 1200 });
+  assert.equal(feedback.handle(ack), false);
+  const reply = decide(manager, '다운로드 폴더', 'clarify', task.number, null, task.number);
+  feedback.send(reply.delegationId, [reply, manager.get(task.id)]);
+  assert.equal(feedback.latestQuestion(), undefined);
+  assert.equal(sent.length, 1);
+  assert.equal(logs.length, 1);
+  assert.doesNotMatch(logs[0], /폴더|PDF/);
+});
+
+test('질문 전달 실패를 세션 오류와 구분하고 정정 뒤 늦게 도착한 수신 확인은 무시한다', () => {
+  const { feedback, sent, logs } = mockFeedback();
+  const manager = createTaskManager();
+  const task = decide(manager, '검색', 'unknown', null, '뭘 찾을까?');
+  feedback.send('a', [task]);
+  assert.equal(
+    feedback.handle({ type: 'error', error: { client_event_id: sent[0].event_id } }),
+    true,
+  );
+  assert.equal(feedback.handle({ type: 'error', error: { client_event_id: 'other' } }), false);
+  assert.match(logs[0], /전달 실패/);
+  feedback.send('b', [task]);
+  const replacement = decide(manager, '그게 아니라 파일 정리해', 'correct', task.number);
+  feedback.send('c', [replacement, manager.get(task.id)]);
+  feedback.handle({
+    type: 'session.commentary.appended',
+    client_event_id: sent[1].event_id,
+    start_ms: 500,
+  });
+  assert.equal(feedback.latestQuestion(), undefined);
+  assert.equal(sent.length, 2);
+  assert.equal(logs.length, 1);
+});
+
+test('취소 대상을 되물어도 GPT-Live에는 취소 완료 사실만 한 번 전달한다', () => {
+  const { feedback, sent, logs } = mockFeedback();
+  const manager = createTaskManager();
+  const first = decide(manager, '검색', 'new', null);
+  const question = decide(manager, '그거 취소해', 'unknown', null, '어느 작업을 취소할까?');
+  feedback.send('ask', [question]);
+  assert.equal(sent[0].content, question.question);
+  feedback.handle({
+    type: 'session.commentary.appended',
+    client_event_id: sent[0].event_id,
+    start_ms: 100,
+  });
+
+  const reply = decide(manager, '첫 번째', 'cancel', first.number, null, question.number);
+  const reports = [reply, manager.get(first.id), manager.get(question.id)];
+  // 배포 모드에서도 원문이나 분석 결과 없이 취소 사유를 구분한다.
+  feedback.send(
+    'cancel',
+    reports.map(({ id, number, status, changedBy }) => ({ id, number, status, changedBy })),
+  );
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].delegation_id, 'cancel');
+  assert.equal(sent[1].content, '작업 취소 완료');
+  feedback.handle({
+    type: 'session.commentary.appended',
+    client_event_id: sent[1].event_id,
+    start_ms: 500,
+  });
+  assert.equal(feedback.latestQuestion(), undefined);
+  assert.match(logs.at(-1), /취소 안내 전달/);
+});
+
+test('상태 조회나 세션 종료, 실패한 취소는 취소 안내를 보내지 않는다', () => {
+  const { feedback, sent } = mockFeedback();
+  const manager = createTaskManager();
+  const task = decide(manager, '검색', 'new', null);
+  const status = decide(manager, '진행 상황', 'status', task.number);
+  feedback.send('status', [status]);
+  feedback.send('closed', [{ ...task, status: 'cancelled' }]);
+  feedback.send('failed', [{ ...task, status: 'failed' }]);
+  feedback.send('empty', []);
+  assert.equal(sent.length, 0);
+});
+
+test('짧은 답을 원래 요청 및 확인 질문과 함께 분석하고 실행은 승인하지 않는다', async () => {
+  const manager = createTaskManager();
+  const first = decide(manager, '여기 PDF 몇 개야?', 'unknown', null, '다운로드 폴더 말하는 거야?');
+  const reply = manager.create('b', '응');
+  const create = (body) => {
+    const input = JSON.parse(body.input);
+    assert.equal(input.lastQuestionNumber, first.number);
+    assert.equal(input.tasks[0].request, first.originalRequest);
+    assert.equal(input.tasks[0].question, first.question);
+    assert.equal(input.originalRequest, '응');
+    return response({
+      intent: 'clarify',
+      answerTo: 1,
+      targetTaskNumber: 1,
+      summary: plan.instruction,
+      question: null,
+    });
+  };
+  const result = await analyzeTask(
+    { responses: { create } },
+    manager,
+    reply.id,
+    new AbortController().signal,
+    first.id,
+  );
+  assert.equal(result.status, 'analyzed');
+  assert.equal(result.analysis.summary, plan.instruction);
+  assert.equal(result.executor, undefined);
+  assert.deepEqual(manager.get(first.id).changedBy, { number: 2, intent: 'clarify' });
+});
+
+test('새 요청은 질문을 유지하고 취소 대상에 대한 답변은 질문과 대상만 처리한다', () => {
+  const manager = createTaskManager();
+  const first = decide(manager, '파일 찾기', 'new', null);
+  const second = decide(manager, '문서 요약', 'new', null);
+  const question = decide(manager, '취소해', 'unknown', null, '어느 작업을 취소할까?');
+  const other = decide(manager, '날씨 검색', 'new', null);
+  assert.equal(manager.get(question.id), question);
+  const reply = decide(manager, '두 번째', 'cancel', second.number, null, question.number);
+  assert.equal(reply.status, 'completed');
+  assert.deepEqual(manager.get(second.id).changedBy, { number: reply.number, intent: 'cancel' });
+  assert.deepEqual(manager.get(question.id).changedBy, { number: reply.number, intent: 'clarify' });
+  assert.equal(manager.get(first.id), first);
+  assert.equal(manager.get(other.id), other);
+});
+
+test('다시 물어본 뒤 앞선 질문에 대한 늦은 답변으로 다른 작업을 취소하지 않는다', () => {
+  const manager = createTaskManager();
+  const first = decide(manager, '파일 찾기', 'new', null);
+  const question = decide(manager, '취소해', 'unknown', null, '파일 찾기 말하는 거야?');
+  const next = decide(manager, '아니', 'unknown', null, '무엇을 취소할까?', question.number);
+  assert.equal(next.status, 'clarifying');
+  assert.equal(manager.get(question.id).changedBy.number, next.number);
+  const stale = decide(manager, '응', 'cancel', first.number, null, question.number);
+  assert.equal(stale.status, 'failed');
+  assert.equal(manager.get(first.id), first);
+  assert.equal(manager.get(next.id), next);
 });
 
 test('분석 실패와 잘못된 응답은 실행으로 이어지지 않고 오류 원문을 남기지 않는다', async () => {

@@ -25,8 +25,8 @@ const liveSession = {
   // 작업 등록
   registerTask: (delegationId: string, context: TaskContext): Promise<RegisteredTask | undefined> =>
     ipcRenderer.invoke('task:register', delegationId, context),
-  analyzeTask: (id: string): Promise<TaskReport[] | undefined> =>
-    ipcRenderer.invoke('task:analyze', id),
+  analyzeTask: (id: string, lastQuestionId?: string): Promise<TaskReport[] | undefined> =>
+    ipcRenderer.invoke('task:analyze', id, lastQuestionId),
   // 입 모양
   setMouth: (mouth: Mouth | null) => ipcRenderer.send('live:mouth', mouth),
   // 표정

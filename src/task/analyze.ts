@@ -1,6 +1,6 @@
 import type OpenAI from 'openai';
 import type { createTaskManager } from './index';
-import type { TaskAnalysis } from './types';
+import type { TaskAnalysis, TaskStatus } from './types';
 
 export const taskModelConfig = {
   model: 'gpt-6.3-astra',
@@ -15,7 +15,10 @@ const instructions = [
   '“그 검색 그만해”처럼 사용자가 맡긴 일을 철회할 때만 cancel이다. “취소할 수 있어?”는 capability다. 가능 여부 질문, 말 끊기, 인용을 실행 승인이나 취소 지시로 해석하지 않는다.',
   'correct, clarify, cancel, status는 대상이 확실할 때만 tasks의 number를 targetTaskNumber로 지정한다. 그 외에는 null이다. 가장 최근 작업으로 추측하지 않는다.',
   'changedBy는 이전 위임을 변경한 후속 위임이다. 정정·보충 후에는 이어받은 작업을 기준으로 판단한다. 이미 종료된 작업을 다시 취소하지 않는다.',
-  '대상이나 의도가 불분명하면 unknown으로 분류하고 question에 짧은 확인 질문 하나를 쓴다. 그 외에는 null이다.',
+  'lastQuestionNumber는 GPT-Live에 마지막으로 전달된 확인 질문의 번호다. 실제 대화와 대조하고, 현재 발화가 clarifying 상태인 작업의 질문에 답할 때만 그 번호를 answerTo에 쓴다. 별개 요청이면 null이다.',
+  '“응”, “다운로드 폴더” 등으로 조건을 확정하면 clarify로 분류하고 해당 작업 번호를 targetTaskNumber에도 쓴다. 확인 답변은 실행 승인이 아니다.',
+  '질문이 다른 작업의 대상을 묻는다면 원래 의도를 유지한다. 예를 들어 3번의 “어느 작업을 취소할까?”에 “두 번째”라고 답하면 answerTo는 3, intent는 cancel, targetTaskNumber는 2다.',
+  '“아니”만으로 대상을 알 수 없으면 취소하지 말고 다시 묻는다. 대상이나 의도가 불분명하면 unknown으로 분류하고 question에 친구에게 그대로 말할 한국어 반말 질문 하나만 120자 이내로 쓴다. 그 외에는 null이다.',
   'summary는 사용자의 의도를 한국어로 요약한다. 정정·보충이면 기존 요청에서 유지할 조건과 새 내용을 합쳐 독립적으로 이해할 수 있는 전체 요청을 쓴다. 실행이나 승인을 가정하지 않는다.',
 ].join('\n');
 
@@ -27,9 +30,10 @@ const format = {
   schema: {
     type: 'object',
     additionalProperties: false,
-    required: ['intent', 'targetTaskNumber', 'summary', 'question'],
+    required: ['intent', 'answerTo', 'targetTaskNumber', 'summary', 'question'],
     properties: {
       intent: { type: 'string', enum: intents },
+      answerTo: { type: ['integer', 'null'] },
       targetTaskNumber: { type: ['integer', 'null'] },
       summary: { type: 'string' },
       question: { type: ['string', 'null'] },
@@ -37,7 +41,7 @@ const format = {
   },
 };
 
-function readAnalysis(text: string, taskCount: number): TaskAnalysis | undefined {
+function readAnalysis(text: string, tasks: { status: TaskStatus }[]): TaskAnalysis | undefined {
   const value = JSON.parse(text);
   if (
     !intents.includes(value?.intent) ||
@@ -46,9 +50,17 @@ function readAnalysis(text: string, taskCount: number): TaskAnalysis | undefined
   )
     return;
   const target = value.targetTaskNumber;
-  if (target !== null && (!Number.isInteger(target) || target < 1 || target > taskCount)) return;
+  if (target !== null && (!Number.isInteger(target) || target < 1 || target > tasks.length)) return;
+  const answerTo = value.answerTo;
+  if (
+    answerTo !== null &&
+    (!Number.isInteger(answerTo) || tasks[answerTo - 1]?.status !== 'clarifying')
+  )
+    return;
   if (value.intent === 'unknown') {
     if (typeof value.question !== 'string' || !value.question.trim()) return;
+    // Live에 전달할 수 있도록 질문 길이를 500토큰 이내로 제한한다.
+    if (Array.from(value.question).length > 120) return;
   } else if (value.question !== null) return;
   return value;
 }
@@ -58,6 +70,7 @@ export async function analyzeTask(
   manager: ReturnType<typeof createTaskManager>,
   id: string,
   session: AbortSignal,
+  lastQuestionId?: string,
 ) {
   const started = manager.startAnalysis(id, session);
   if (!started) return;
@@ -66,14 +79,22 @@ export async function analyzeTask(
     return manager.update(id, { status: 'clarifying', question: '요청을 다시 한 번 말해 줄래?' });
   }
 
-  // 이전 작업은 번호와 상태, 요청의 핵심만 전달
+  // 확인 질문에 대한 짧은 답도 원래 요청의 조건과 함께 해석한다.
+  const lastQuestion = lastQuestionId ? manager.get(lastQuestionId) : undefined;
+  const lastQuestionNumber =
+    lastQuestion?.status === 'clarifying' && lastQuestion.number < task.number
+      ? lastQuestion.number
+      : undefined;
   const tasks = manager
     .list()
     .slice(0, task.number - 1)
     .map((previous) => ({
       number: previous.number,
       status: previous.status,
-      request: previous.originalRequest?.slice(0, 300),
+      request:
+        previous.number === lastQuestionNumber
+          ? previous.originalRequest
+          : previous.originalRequest?.slice(0, 300),
       analysis: previous.analysis,
       changedBy: previous.changedBy,
       question: previous.question,
@@ -85,7 +106,7 @@ export async function analyzeTask(
       {
         ...taskModelConfig,
         instructions,
-        input: JSON.stringify({ tasks, recentConversation, originalRequest }),
+        input: JSON.stringify({ tasks, lastQuestionNumber, recentConversation, originalRequest }),
         text: { format },
         store: false,
         max_output_tokens: 2048,
@@ -94,7 +115,7 @@ export async function analyzeTask(
     );
     if (signal.aborted || manager.get(id) !== task) return;
     if (response.status === 'completed' && response.output_text) {
-      const analysis = readAnalysis(response.output_text, tasks.length);
+      const analysis = readAnalysis(response.output_text, tasks);
       if (analysis) return manager.applyAnalysis(id, analysis);
     }
     return manager.update(id, { status: 'failed', error: 'GPT의 분석 결과를 확인할 수 없어요.' });

@@ -115,11 +115,12 @@ app.whenReady().then(() => {
     return result;
   });
 
-  // 등록된 작업 ID만 받아 Main에 보관된 원문과 작업 목록을 분석한다.
-  ipc.handle('task:analyze', async (event, id: unknown) => {
+  // 마지막 확인 질문은 답변을 해석할 단서로만 사용한다.
+  ipc.handle('task:analyze', async (event, id: unknown, lastQuestionId: unknown) => {
     if (!isAppFrame(event) || !openai || !taskManager || typeof id !== 'string') return;
+    if (lastQuestionId !== undefined && typeof lastQuestionId !== 'string') return;
     const manager = taskManager;
-    const task = await analyzeTask(openai, manager, id, taskController.signal);
+    const task = await analyzeTask(openai, manager, id, taskController.signal, lastQuestionId);
     if (!task) {
       const previous = manager.get(id);
       if (manager !== taskManager && previous && !previous.changedBy) {
@@ -132,8 +133,8 @@ app.whenReady().then(() => {
     const changed = manager.list().filter((item) => item.changedBy?.number === task.number);
     return [task, ...changed].map(
       ({ id, number, status, changedBy, analysis, question, result, error }) => {
-        const state = { id, number, status, changedBy };
-        if (!app.isPackaged && devURL) return { ...state, analysis, question, result, error };
+        const state = { id, number, status, changedBy, question };
+        if (!app.isPackaged && devURL) return { ...state, analysis, result, error };
         return state;
       },
     );

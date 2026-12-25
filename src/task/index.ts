@@ -111,8 +111,30 @@ export function createTaskManager() {
 
   // 분석 결과가 돌아온 순간의 상태로 대상 작업을 다시 확인한다.
   function applyAnalysis(id: string, analysis: TaskAnalysis) {
+    const waiting = analysis.answerTo === null ? undefined : list()[analysis.answerTo - 1];
+    if (analysis.answerTo !== null && waiting?.status !== 'clarifying') {
+      return update(id, { status: 'failed', error: '이미 처리된 확인 질문이에요.' });
+    }
+
     const current = update(id, { status: 'analyzed', analysis });
     if (!current) return;
+    const result = applyIntent(current, analysis);
+    if (!waiting || !result) return result;
+    // 대상이 이미 종료되는 등 답변을 반영하지 못했다면 기존 질문을 유지한다.
+    if (result.status === 'clarifying' && analysis.intent !== 'unknown') return result;
+
+    // “어느 작업을 취소할까?”에 답하면 취소 대상과 질문을 남긴 위임이 다를 수 있다.
+    if (tasks.get(waiting.id)?.status === 'clarifying') {
+      update(waiting.id, {
+        status: 'cancelled',
+        changedBy: { number: current.number, intent: 'clarify' },
+      });
+    }
+    return result;
+  }
+
+  function applyIntent(current: Task, analysis: TaskAnalysis) {
+    const { id } = current;
     const { intent, targetTaskNumber, question } = analysis;
     if (intent === 'new' || intent === 'capability') return current;
     if (intent === 'unknown') {

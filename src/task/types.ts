@@ -3,6 +3,7 @@ export type TaskExecutor = 'codex' | 'computerUse' | 'llm';
 // GPT가 판단한 발화의 의도와 대상
 export type TaskAnalysis = Readonly<{
   intent: 'new' | 'correct' | 'clarify' | 'cancel' | 'status' | 'capability' | 'unknown';
+  answerTo: number | null; // 답변한 확인 질문의 위임 번호
   targetTaskNumber: number | null;
   summary: string;
   question: string | null;

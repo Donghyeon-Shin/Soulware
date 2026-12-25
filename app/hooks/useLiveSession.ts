@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { playResponse } from '~/lib/livePlayback';
+import { createLiveTaskFeedback } from '~/lib/liveTaskFeedback';
 import { getTaskContext, type TranscriptLine } from '~/lib/transcript';
 import { createExpressionTracker } from '~/lib/vrm/expression';
 import type { TaskContext, TaskReport } from '../../src/task/types';
@@ -57,6 +58,7 @@ export function useLiveSession(
     const [track] = stream.getAudioTracks();
     peer.addTrack(track, stream);
     const events = peer.createDataChannel('oai-events'); // 데이터 통신 채널
+    const feedback = createLiveTaskFeedback(events, onEvent);
     const expressions = createExpressionTracker();
     const taskParts: TranscriptLine[] = [];
     const delegations = new Map<string, { afterMs: number; offsetMs: number; failed: boolean }>();
@@ -148,6 +150,19 @@ export function useLiveSession(
       await new Promise((resolve) => window.setTimeout(resolve, 400));
       if (disposed || !track.enabled) return;
       const context = getTaskContext(taskParts, range.afterMs, range.offsetMs);
+      const lastQuestion = feedback.latestQuestion();
+      let lastQuestionId: string | undefined;
+      if (lastQuestion) {
+        const userParts = taskParts.filter(
+          (part) =>
+            part.speaker === '나' && part.startMs > range.afterMs && part.startMs <= range.offsetMs,
+        );
+        // 사용자 발화 없이 질문 자체를 다시 위임해도 반복해서 묻지 않는다.
+        if (!userParts.length) return;
+        if (userParts.some((part) => part.startMs > lastQuestion.startMs && part.text.trim())) {
+          lastQuestionId = lastQuestion.id;
+        }
+      }
       const task = await window.liveSession.registerTask(id, context).catch(() => undefined);
       if (disposed || !track.enabled) return;
       if (!task) {
@@ -172,13 +187,18 @@ export function useLiveSession(
       onEvent(`${title} 등록 · 분석 중 · ${history}`, { id: task.id, preview });
 
       // 각 위임은 독립적으로 분석한다. 먼저 등록된 작업의 응답을 기다리지 않는다.
-      const reports = await window.liveSession.analyzeTask(task.id).catch(() => undefined);
+      const reports = await window.liveSession
+        .analyzeTask(task.id, lastQuestionId)
+        .catch(() => undefined);
       const updates: TaskReport[] = reports ?? [
         { id: task.id, number: task.number, status: 'failed', error: '분석 결과를 받지 못했어요.' },
       ];
       for (const update of updates) {
         const label = `작업 위임 #${update.number} · ${taskLabel(update)}`;
         onEvent(update.id === task.id ? `${label} · ${history}` : label, { id: update.id, update });
+      }
+      if (!disposed && track.enabled && events.readyState === 'open') {
+        feedback.send(id, updates);
       }
     }
 
@@ -222,6 +242,8 @@ export function useLiveSession(
           ? event.offset_ms
           : Date.now() - sessionStart;
         void registerTask(id, offsetMs);
+      } else if (event?.type === 'session.commentary.appended') {
+        if (track.enabled) feedback.handle(event);
       } else if (event?.type === 'decision.event') {
         if (!sessionStart || !track.enabled) return;
         const expression = expressions.read(event); // 표정 분석
@@ -232,6 +254,7 @@ export function useLiveSession(
         if (event.reason === 'connection_lost') return disconnected();
         finish('서버가 GPT-Live 세션을 종료했어요.');
       } else if (event?.type === 'error') {
+        if (feedback.handle(event)) return;
         finish('GPT-Live 세션 오류가 발생했어요.');
       }
     };

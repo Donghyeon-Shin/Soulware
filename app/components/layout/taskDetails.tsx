@@ -84,6 +84,11 @@ export default function TaskDetails({ task, onClose }: TaskDetailsProps) {
               <p>요청 원문이 없어 분석을 건너뛰었어요.</p>
             )}
             {task.error && <p className='text-destructive'>{task.error}</p>}
+            {analysis?.answerTo && (
+              <p className='text-primary'>
+                위임 #{analysis.answerTo}의 확인 질문에 대한 답변이에요.
+              </p>
+            )}
             {analysis && <p>{analysis.summary}</p>}
             {task.question && <p className='text-primary'>{task.question}</p>}
             {task.result && <p className='text-primary'>{task.result}</p>}
