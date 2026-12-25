@@ -16,7 +16,11 @@ export default defineConfig({
   preload: {
     build: {
       rolldownOptions: {
-        input: { index: resolve('src/main/preload.ts'), vrm: resolve('src/vrm/preload.ts') },
+        input: {
+          index: resolve('src/main/preload.ts'),
+          vrm: resolve('src/vrm/preload.ts'),
+          approval: resolve('src/codex/preload.ts'),
+        },
       },
     },
   },
@@ -29,6 +33,7 @@ export default defineConfig({
           index: resolve('app/index.html'),
           vrm: resolve('app/vrm.html'),
           pointingRing: resolve('app/pointingRing.html'),
+          approval: resolve('app/approval.html'),
         },
       },
     },

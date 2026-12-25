@@ -7,7 +7,15 @@ import {
 } from 'electron';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { isExpression } from '../../app/lib/vrm/expression';
+import { getTaskPose } from '../../app/lib/status/avatar';
+import { defaultExpression, isExpression } from '../../app/lib/status/expression';
+import { isTaskContext } from '../../app/lib/transcript';
+import { checkCodexLogin } from '../codex';
+import { askInWindow } from '../codex/approval';
+import { createTaskManager } from '../task';
+import { analyzeTask } from '../task/analyze';
+import { codexReport, startCodexTask } from '../task/codex';
+import { resolveWorkingDirectory } from '../task/workingDirectory';
 import { createVrmWindow } from '../vrm';
 import { createLiveSession, openai } from './openai';
 
@@ -21,7 +29,7 @@ app.whenReady().then(() => {
     minWidth: 420,
     minHeight: 610,
     title: 'Soulware',
-    show: false, // 처음에는 아바타만 표시하고, 조작바에서 음성 패널을 연다.
+    show: false, // 처음에는 아바타만 표시하고, 조작바에서 음성 패널 열기
     frame: false,
     backgroundColor: '#0a0a0a',
     webPreferences: {
@@ -64,7 +72,61 @@ app.whenReady().then(() => {
     );
   }
 
+  // 같은 창에서 동시에 여러 App Server를 띄우지 않음
+  let codexCheck: AbortController | undefined;
+  ipc.handle('codex:check-login', async (event) => {
+    if (!isAppFrame(event) || codexCheck) return 'failed';
+    codexCheck = new AbortController();
+    try {
+      return await checkCodexLogin(app.getVersion(), codexCheck.signal);
+    } finally {
+      codexCheck = undefined;
+    }
+  });
+  win.webContents.on('did-start-loading', () => codexCheck?.abort());
+  win.webContents.on('render-process-gone', () => codexCheck?.abort());
+  win.once('closed', () => codexCheck?.abort());
+
+  // 개발용 미리보기에는 고정된 예시만 표시한다. 서버에 명령을 보내지 않는다.
+  if (!app.isPackaged && devURL) {
+    let preview: AbortController | undefined;
+    ipc.handle('codex:preview-approval', async (event) => {
+      if (!isAppFrame(event) || preview) return 'cancel';
+      preview = new AbortController();
+      try {
+        return await askInWindow(
+          {
+            preview: true,
+            kind: 'command',
+            reason: '선택한 폴더에 PDF 파일이 몇 개 있는지 확인하려고 해요.',
+            cwd: 'D:\\Demo\\자료',
+            details: '(Get-ChildItem -File -Filter *.pdf).Count',
+          },
+          preview.signal,
+        );
+      } finally {
+        preview = undefined;
+      }
+    });
+    win.webContents.on('did-start-loading', () => preview?.abort());
+    win.webContents.on('render-process-gone', () => preview?.abort());
+    win.once('closed', () => preview?.abort());
+  }
+
   let pendingSession: AbortController | undefined;
+  let taskManager: ReturnType<typeof createTaskManager> | undefined;
+  let taskController = new AbortController();
+  let poseUpdate: NodeJS.Immediate | undefined;
+
+  // 분석 완료와 실행 시작처럼 연달아 바뀌는 상태는 최종 자세만 한 번 전달한다.
+  function scheduleTaskPose() {
+    poseUpdate ??= setImmediate(() => {
+      poseUpdate = undefined;
+      if (avatar.isDestroyed()) return;
+      avatar.webContents.send('vrm:pose', getTaskPose(taskManager?.list() ?? []));
+    });
+  }
+
   ipc.handle('live:connect', async (event, sdp: unknown) => {
     if (
       !isAppFrame(event) ||
@@ -75,21 +137,104 @@ app.whenReady().then(() => {
       return { error: '잘못된 음성 연결 요청이에요.' };
     }
     if (pendingSession) return { error: '이미 연결 중이에요.' };
+    if (taskManager) return { error: '이미 연결된 라이브 세션이 있어요.' };
 
     pendingSession = new AbortController();
     try {
-      return await createLiveSession(sdp, pendingSession.signal);
+      const answer = await createLiveSession(sdp, pendingSession.signal);
+      if ('sdp' in answer && !pendingSession.signal.aborted) {
+        taskManager = createTaskManager(scheduleTaskPose);
+      }
+      return answer;
     } finally {
       pendingSession = undefined;
     }
   });
 
-  ipc.on('live:cancel', (event) => {
-    if (isAppFrame(event)) pendingSession?.abort();
-  });
-  win.webContents.on('did-start-loading', () => pendingSession?.abort());
+  // 라이브 세션별로 위임을 등록
+  ipc.handle('task:register', (event, delegationId: unknown, context: unknown) => {
+    if (!isAppFrame(event) || !taskManager || !isTaskContext(context)) return;
+    if (typeof delegationId !== 'string' || delegationId.length > 512 || !delegationId.trim()) {
+      return;
+    }
 
-  // 현재 앱의 메인 화면에서 요청한 마이크만 허용한다.
+    // 작업 생성
+    const task = taskManager.create(
+      delegationId,
+      context.originalRequest,
+      context.recentConversation, // 최근 대화 내역
+    );
+    const result = { id: task.id, number: task.number, status: task.status };
+    // 개발 모드에서만 실제로 등록된 원문과 대화를 확인할 수 있음
+    if (!app.isPackaged && devURL) {
+      const { originalRequest, recentConversation } = task;
+      return { ...result, debugContext: { originalRequest, recentConversation } };
+    }
+    return result;
+  });
+
+  // 마지막 확인 질문은 답변을 해석할 단서로만 사용
+  ipc.handle('task:analyze', async (event, id: unknown, lastQuestionId: unknown) => {
+    if (!isAppFrame(event) || !openai || !taskManager || typeof id !== 'string') return;
+    if (lastQuestionId !== undefined && typeof lastQuestionId !== 'string') return;
+    const manager = taskManager;
+    const { signal } = taskController;
+    const task = await analyzeTask(openai, manager, id, signal, lastQuestionId);
+    if (!task) {
+      const previous = manager.get(id);
+      if (manager !== taskManager && previous && !previous.changedBy) {
+        return [{ id, number: previous.number, status: 'cancelled' }];
+      }
+      return []; // 다른 위임이 중단한 분석은 그 위임의 응답에서 이미 갱신
+    }
+
+    if (manager !== taskManager || signal.aborted || manager.get(id) !== task) return [];
+    // Renderer는 실행 명령이나 경로를 전달하지 않음
+    const execution = startCodexTask(manager, task, {
+      version: app.getVersion(),
+      resolveCwd: (requested, previous) =>
+        resolveWorkingDirectory(requested, previous, (folder) => app.getPath(folder)),
+      signal,
+      onUpdate(report) {
+        if (!win.isDestroyed() && isAppFrame(event)) {
+          win.webContents.send('task:update', report);
+        }
+      },
+    });
+
+    // 이번 위임과 이 위임이 바꾼 기존 작업을 함께 갱신
+    const changed = manager.list().filter((item) => item.changedBy?.number === task.number);
+    return [execution ?? task, ...changed].map((item) => {
+      const { id, number, status, changedBy, analysis, question, result, error } = item;
+      const statusAnswer =
+        analysis?.intent === 'status' && status === 'completed' ? result : undefined;
+      const selectedExecutor =
+        status === 'analyzed' ? (analysis?.executor ?? undefined) : undefined;
+      const state =
+        item === execution
+          ? codexReport(item)
+          : { id, number, status, changedBy, question, selectedExecutor, statusAnswer };
+      // 분석 원문은 개발 모드에만 전달
+      if (!app.isPackaged && devURL) return { ...state, analysis, result, error };
+      return state;
+    });
+  });
+
+  function disconnectLive() {
+    pendingSession?.abort();
+    taskController.abort();
+    taskController = new AbortController();
+    taskManager = undefined;
+    scheduleTaskPose();
+  }
+
+  ipc.on('live:disconnect', (event) => {
+    if (isAppFrame(event)) disconnectLive();
+  });
+  win.webContents.on('did-start-loading', disconnectLive);
+  win.webContents.on('render-process-gone', disconnectLive);
+
+  // 현재 앱의 메인 화면에서 요청한 마이크만 허용
   // 음성 권한 요청 확인
   session.setPermissionCheckHandler(
     (sender, permission, _origin, details) =>
@@ -116,8 +261,9 @@ app.whenReady().then(() => {
 
   // 패널을 최소화해도 아바타는 유지하고, 패널을 닫을 때 함께 종료
   const avatar = createVrmWindow('desktop', win);
+  avatar.webContents.on('did-finish-load', scheduleTaskPose);
   win.once('closed', () => {
-    pendingSession?.abort();
+    disconnectLive();
     if (!avatar.isDestroyed()) avatar.close();
   });
 
@@ -126,7 +272,7 @@ app.whenReady().then(() => {
     win.webContents.backgroundThrottling = true;
     if (avatar.isDestroyed()) return;
     avatar.webContents.send('vrm:mouth', null);
-    avatar.webContents.send('vrm:expression', 'neutral');
+    avatar.webContents.send('vrm:expression', defaultExpression);
   }
   win.webContents.on('did-start-loading', resetFace);
   win.webContents.on('render-process-gone', resetFace);

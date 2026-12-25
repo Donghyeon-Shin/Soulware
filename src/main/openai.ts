@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseEnv } from 'node:util';
 import OpenAI from 'openai';
-import { expressionTriggers, speechEagerness, voice, voiceInstructions } from './voice';
+import { createVoiceInstructions, expressionTriggers, speechEagerness, voice } from './voice';
 
 function readApiKey() {
   const key = process.env.OPENAI_API_KEY?.trim();
@@ -39,7 +39,7 @@ export async function createLiveSession(sdp: string, signal: AbortSignal): Promi
           model: 'gpt-live-1.2',
           audio: { output: { voice } },
           speech_eagerness: speechEagerness,
-          instructions: voiceInstructions,
+          instructions: createVoiceInstructions(),
           triggers: expressionTriggers, // 표정 트리거 설정
           store: false,
         },

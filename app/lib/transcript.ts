@@ -1,3 +1,5 @@
+import type { TaskContext } from '../../src/task/types';
+
 export type TranscriptLine = {
   speaker: '나' | 'AI';
   text: string;
@@ -15,14 +17,14 @@ export function transcriptReducer(lines: TranscriptLine[], part: TranscriptLine 
     const line = lines[i];
     if (line.sessionStart !== part.sessionStart) break;
 
-    // 두 화자의 전사가 엇갈려 도착해도 말하기 시작한 순서로 표시한다.
+    // 두 화자의 전사가 엇갈려 도착해도 말하기 시작한 순서로 표시
     if (line.startMs > part.startMs) {
       insertAt = i;
       continue;
     }
     if (line.speaker !== part.speaker) {
       if (line.endMs <= part.startMs) break;
-      continue; // 겹쳐서 말한 경우에만 앞선 같은 화자의 기록을 찾는다.
+      continue; // 겹쳐서 말한 경우에만 앞선 같은 화자의 기록을 찾음
     }
     if (part.startMs - line.endMs > 1000) break;
 
@@ -32,4 +34,58 @@ export function transcriptReducer(lines: TranscriptLine[], part: TranscriptLine 
 
   updated.splice(insertAt, 0, part);
   return updated;
+}
+
+const historyLimit = 6;
+const maxLineLength = 8192;
+
+function validText(text: unknown) {
+  return typeof text === 'string' && text.length <= maxLineLength && text.trim().length > 0;
+}
+
+// 자막을 합치기 전에 위임 시각으로 나눠야 바로 이어진 정정이 앞선 요청에 섞이지 않음
+export function getTaskContext(
+  parts: TranscriptLine[],
+  previousOffsetMs: number,
+  offsetMs: number,
+): TaskContext {
+  const available = parts.filter((part) => part.startMs <= offsetMs);
+  // AI가 중간에 짧게 맞장구쳐도 사용자의 한 문장은 이어 붙임
+  const latest = available
+    .filter((part) => part.speaker === '나' && part.startMs > previousOffsetMs)
+    .reduce<TranscriptLine[]>(transcriptReducer, [])
+    .at(-1);
+
+  // 최근 10초 안에 끝난 사용자 발화가 없으면 이전 대화를 원문으로 추측하지 않음
+  const request = latest && offsetMs - latest.endMs <= 10_000 ? latest : undefined;
+  const originalRequest = request?.text.trim();
+
+  const recentConversation = available
+    .filter((part) => !request || part.startMs < request.startMs)
+    .reduce<TranscriptLine[]>(transcriptReducer, [])
+    .filter((line) => validText(line.text))
+    .slice(-historyLimit)
+    .map(({ speaker, text }) => ({ speaker, text: text.trim() }));
+  return {
+    originalRequest: validText(originalRequest) ? originalRequest : undefined,
+    recentConversation,
+  };
+}
+
+// Main에서 IPC로 받은 대화의 화자와 길이 검사
+export function isTaskContext(value: unknown): value is TaskContext {
+  if (!value || typeof value !== 'object' || !('recentConversation' in value)) return false;
+  if (
+    'originalRequest' in value &&
+    value.originalRequest !== undefined &&
+    !validText(value.originalRequest)
+  ) {
+    return false;
+  }
+  const lines = value.recentConversation;
+  if (!Array.isArray(lines) || lines.length > historyLimit) return false;
+  for (const line of lines) {
+    if ((line?.speaker !== '나' && line?.speaker !== 'AI') || !validText(line.text)) return false;
+  }
+  return true;
 }

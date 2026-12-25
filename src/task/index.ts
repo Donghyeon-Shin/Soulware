@@ -1,0 +1,307 @@
+import { randomUUID } from 'node:crypto';
+import { taskStatusLabels } from '../../app/lib/status/taskLabels.ts';
+import type { Task, TaskAnalysis, TaskStatus, TaskUpdate } from './types';
+
+export const codexConcurrency = 2; // Codex 비동기 처리 가능 수 (조절 가능)
+
+// 현재 상태에서 이동할 수 있는 다음 상태
+const transitions: Record<TaskStatus, TaskStatus[]> = {
+  pending: ['analyzing', 'cancelled'], // 요청 접수
+  analyzing: [
+    'analyzed',
+    'clarifying',
+    'awaitingApproval',
+    'running',
+    'completed',
+    'failed',
+    'cancelled',
+  ],
+  analyzed: [
+    'queued',
+    'clarifying',
+    'awaitingApproval',
+    'running',
+    'completed',
+    'failed',
+    'cancelled',
+  ],
+  queued: ['running', 'cancelled', 'failed'],
+  clarifying: ['analyzing', 'cancelled'], // 사용자에게 의도 재확인
+  awaitingApproval: ['running', 'failed', 'cancelled'], // 실행 승인 대기
+  running: ['awaitingApproval', 'clarifying', 'completed', 'failed', 'cancelled'], // 작업 진행
+  completed: [], // 완료
+  failed: [], // 실패
+  cancelled: [], // 취소
+};
+
+export function createTaskManager(onStatusChange?: () => void) {
+  const tasks = new Map<string, Task>();
+  const controllers = new Map<string, AbortController>();
+
+  function list() {
+    return Array.from(tasks.values()); // 모든 작업 목록 반환
+  }
+
+  function create(
+    delegationId: string,
+    originalRequest?: string,
+    recentConversation: Task['recentConversation'] = [],
+  ): Task {
+    if (!delegationId.trim()) throw new Error('위임 ID가 필요해요.');
+
+    // 같은 위임 이벤트가 다시 도착해도 기존 작업을 유지
+    const existing = list().find((task) => task.delegationId === delegationId);
+    if (existing) return existing;
+
+    // 새 작업 생성
+    const task: Task = Object.freeze({
+      id: randomUUID(),
+      number: tasks.size + 1,
+      delegationId, // 위임 ID
+      originalRequest,
+      recentConversation: Object.freeze(
+        recentConversation.map(({ speaker, text }) => Object.freeze({ speaker, text })),
+      ),
+      createdAt: Date.now(),
+      status: 'pending',
+    });
+    tasks.set(task.id, task);
+    return task;
+  }
+
+  // 작업 상태 업데이트
+  function update(id: string, change: TaskUpdate): Task | undefined {
+    const task = tasks.get(id);
+    if (!task || !transitions[task.status].includes(change.status)) return;
+
+    const hasPlan =
+      change.status === 'queued' ||
+      change.status === 'awaitingApproval' ||
+      change.status === 'running';
+    if (hasPlan) {
+      // 승인 대기 중에도 실행 자리를 유지. 대기열에 있는 작업은 세지 않음
+      if (
+        change.status !== 'queued' &&
+        list().filter(
+          (item) =>
+            item.id !== id &&
+            item.executor === change.executor &&
+            (item.status === 'running' || item.status === 'awaitingApproval'),
+        ).length >= (change.executor === 'codex' ? codexConcurrency : 1)
+      )
+        return;
+      if (
+        task.executor &&
+        (task.executor !== change.executor || task.instruction !== change.instruction)
+      ) {
+        return;
+      }
+    }
+
+    const hasResult = change.status === 'completed' || change.status === 'clarifying';
+    const context = hasResult ? change.codexContext : undefined;
+    // 원본 요청과 ID는 유지하고 현재 상태에 해당하는 값만 반영
+    const updated: Task = Object.freeze({
+      ...task,
+      status: change.status,
+      analysis: change.status === 'analyzed' ? Object.freeze(change.analysis) : task.analysis,
+      changedBy:
+        change.status === 'cancelled' && change.changedBy
+          ? Object.freeze(change.changedBy)
+          : undefined,
+      question: change.status === 'clarifying' ? change.question : undefined,
+      executor: hasPlan ? change.executor : task.executor,
+      instruction: hasPlan ? change.instruction : task.instruction,
+      result: hasResult ? change.result : undefined,
+      voiceSummary: change.status === 'completed' ? change.voiceSummary : undefined,
+      // 후속 작업을 위한 codex 컨텍스트 저장
+      codexContext:
+        context &&
+        Object.freeze({
+          ...context,
+          files: Object.freeze([...context.files]),
+          folders: Object.freeze([...context.folders]),
+        }),
+      error: change.status === 'failed' ? change.error : undefined,
+    });
+    tasks.set(id, updated);
+    if (!hasPlan && change.status !== 'analyzing') {
+      const controller = controllers.get(id);
+      controllers.delete(id);
+      if (change.status === 'cancelled') controller?.abort();
+    }
+    onStatusChange?.();
+    return updated;
+  }
+
+  function track(task: Task, session: AbortSignal) {
+    const controller = new AbortController();
+    controllers.set(task.id, controller);
+    return { task, signal: AbortSignal.any([session, controller.signal]) };
+  }
+
+  function startAnalysis(id: string, session: AbortSignal) {
+    if (session.aborted || tasks.get(id)?.status !== 'pending') return;
+    const task = update(id, { status: 'analyzing' });
+    if (task) return track(task, session);
+  }
+
+  // 같은 세션에서 이미 끝난 실행 결과 하나만 참조
+  function followUpSource(task: Task) {
+    const number = task.analysis?.targetTaskNumber;
+    if (task.analysis?.intent !== 'followUp' || !number || number >= task.number) return;
+    const source = list()[number - 1];
+    if (source?.status === 'completed' && source.executor && source.result?.trim()) return source;
+  }
+
+  function startExecution(
+    id: string,
+    session: AbortSignal,
+    status: 'running' | 'queued' = 'running',
+  ) {
+    const task = tasks.get(id);
+    if (session.aborted || task?.status !== 'analyzed' || !task.analysis?.executor) return;
+    const { intent, executor, summary } = task.analysis;
+    if (!['new', 'correct', 'clarify', 'followUp'].includes(intent) || !summary.trim()) return;
+    const source = followUpSource(task);
+    if (intent === 'followUp' && !source) return;
+    const planned = update(id, { status, executor, instruction: summary });
+    if (planned) return { ...track(planned, session), source };
+  }
+
+  // 분석 결과가 돌아온 순간의 상태로 대상 작업을 다시 확인
+  function applyAnalysis(id: string, analysis: TaskAnalysis) {
+    const task = tasks.get(id);
+    if (task?.status !== 'analyzing') return;
+    // 번호를 생략하면 진행 중인 작업이 여러 개일 때 상태별 개수를 알려 줌
+    let overview: string | undefined;
+    if (analysis.intent === 'status' && analysis.targetTaskNumber === null) {
+      const recent = list()
+        .slice(0, task.number - 1)
+        .reverse();
+      const states = ['running', 'awaitingApproval', 'queued'] as const;
+      const active = recent.filter((item) => states.some((status) => item.status === status));
+      if (active.length > 1) {
+        overview = states
+          .flatMap((status) => {
+            const count = active.filter((item) => item.status === status).length;
+            return count ? [`${taskStatusLabels[status]} ${count}건`] : [];
+          })
+          .join(' · ');
+      }
+      const target =
+        active[0] ??
+        recent.find((task) => task.status === 'analyzing' || task.status === 'pending') ??
+        recent.find(
+          (task) =>
+            task.analysis?.executor ||
+            task.status === 'clarifying' ||
+            (!task.analysis && task.status === 'failed'),
+        );
+      if (!overview && target) analysis = { ...analysis, targetTaskNumber: target.number };
+    }
+    const waiting = analysis.answerTo === null ? undefined : list()[analysis.answerTo - 1];
+    if (analysis.answerTo !== null && waiting?.status !== 'clarifying') {
+      return update(id, { status: 'failed', error: '이미 처리된 확인 질문이에요.' });
+    }
+
+    const current = update(id, { status: 'analyzed', analysis });
+    if (!current) return;
+    const result = overview
+      ? update(id, { status: 'completed', result: overview })
+      : applyIntent(current, analysis);
+    if (!waiting || !result || result.status === 'cancelled') return result;
+    // 대상이 이미 종료되는 등 답변을 반영하지 못했다면 기존 질문을 유지
+    if (result.status === 'clarifying' && analysis.intent !== 'unknown') return result;
+
+    // “어느 작업을 취소할까?”에 답하면 취소 대상과 질문을 남긴 위임이 다를 수 있음
+    if (tasks.get(waiting.id)?.status === 'clarifying') {
+      update(waiting.id, {
+        status: 'cancelled',
+        changedBy: { number: current.number, intent: 'clarify' },
+      });
+    }
+    return result;
+  }
+
+  function applyIntent(current: Task, analysis: TaskAnalysis) {
+    const { id } = current;
+    const { intent, targetTaskNumber, question } = analysis;
+    if (intent === 'new' || intent === 'capability') return current;
+    if (intent === 'unknown') {
+      return update(id, {
+        status: 'clarifying',
+        question: question ?? '어떤 요청인지 다시 말해 줄래?',
+      });
+    }
+
+    if (intent === 'status' && targetTaskNumber === null) {
+      return update(id, { status: 'completed', result: '진행 중인 작업이 없어요.' });
+    }
+    // 원본의 상태와 승인 내역은 변경하지 않는다.
+    if (intent === 'followUp') {
+      if (followUpSource(current)) return current;
+      return update(id, { status: 'clarifying', question: '어떤 작업 결과를 이어서 볼까?' });
+    }
+    const target = list().find((task) => task.number === targetTaskNumber);
+    if (!target || target.number >= current.number) {
+      return update(id, { status: 'clarifying', question: '어떤 작업을 말하는 거야?' });
+    }
+    if (intent === 'status') {
+      return update(id, {
+        status: 'completed',
+        result: [`위임 #${target.number}`, taskStatusLabels[target.status], target.question]
+          .filter(Boolean)
+          .join(' · '),
+      });
+    }
+
+    // 이미 끝난 작업은 결과를 보존하고 정정한 요청만 새 위임으로 실행
+    if (
+      intent === 'correct' &&
+      target.executor === 'codex' &&
+      (target.status === 'completed' || target.status === 'failed')
+    ) {
+      // 같은 조회를 연달아 정정해도 늦게 도착한 이전 분석으로 다시 실행하지 않음
+      const newer = list()
+        .slice(current.number)
+        .reverse()
+        .find(
+          (task) =>
+            task.analysis?.intent === 'correct' &&
+            task.analysis.targetTaskNumber === target.number &&
+            task.status !== 'clarifying',
+        );
+      if (newer) {
+        return update(id, { status: 'cancelled', changedBy: { number: newer.number, intent } });
+      }
+      return current;
+    }
+
+    // 진행 중인 작업은 이번 위임이 대체. 원문과 이전 승인 내역은 옮기지 않음
+    const changed = update(target.id, {
+      status: 'cancelled',
+      changedBy: { number: current.number, intent },
+    });
+    if (!changed) {
+      return update(id, {
+        status: 'clarifying',
+        question: `위임 #${target.number}은 이미 끝났어. 어떤 작업을 말하는 거야?`,
+      });
+    }
+    if (intent === 'cancel') {
+      return update(id, { status: 'completed', result: `위임 #${target.number} 취소 처리` });
+    }
+    return current;
+  }
+
+  return {
+    create,
+    get: (id: string) => tasks.get(id),
+    list,
+    update,
+    startAnalysis,
+    applyAnalysis,
+    startExecution,
+  };
+}

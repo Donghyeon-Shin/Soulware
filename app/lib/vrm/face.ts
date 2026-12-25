@@ -1,35 +1,35 @@
 import { VRMExpression, VRMExpressionMorphTargetBind, type VRM } from '@pixiv/three-vrm';
 import { MathUtils } from 'three';
-import { faceOptions, type Expression } from './expression';
-import type { Mouth } from './lipSync';
+import type { FaceState } from '../status/avatar';
+import { faceOptions } from '../status/expression.ts';
 
-export type FaceState = {
-  expression: Expression;
-  speaking: boolean;
-  mouth?: Mouth;
-};
-
-// 모음을 덧씌우지 않도록 합치기 전에 분리
-export function separateMouthShapes(vrm: VRM) {
+// 깜빡일 때 눈썹은 유지하고, 말할 때는 입에만 모음을 적용한다.
+export function separateFaceShapes(vrm: VRM) {
   const manager = vrm.expressionManager;
   if (!manager) return;
 
   for (const { name } of faceOptions) {
     const face = manager.getExpression(name);
     if (!face) continue;
-    const mouth = face.binds.find((bind) => {
-      if (!(bind instanceof VRMExpressionMorphTargetBind)) return false;
-      const shapes = bind.primitives[0].morphTargetDictionary;
-      return Object.entries(shapes ?? {}).some(
-        ([key, index]) => index === bind.index && key.startsWith('mouth_'),
-      );
-    });
-    if (!mouth) continue;
-
-    const lips = new VRMExpression(name + 'Mouth');
-    face.deleteBind(mouth);
-    lips.addBind(mouth);
-    manager.registerExpression(lips);
+    for (const [prefix, part] of [
+      ['mouth_', 'Mouth'],
+      ['brow_', 'Brow'],
+    ]) {
+      const binds = face.binds.filter((bind) => {
+        if (!(bind instanceof VRMExpressionMorphTargetBind)) return false;
+        const shapes = bind.primitives[0].morphTargetDictionary;
+        return Object.entries(shapes ?? {}).some(
+          ([key, index]) => index === bind.index && key.startsWith(prefix),
+        );
+      });
+      if (!binds.length) continue;
+      const expression = new VRMExpression(name + part);
+      for (const bind of binds) {
+        face.deleteBind(bind);
+        expression.addBind(bind);
+      }
+      manager.registerExpression(expression);
+    }
   }
 }
 
@@ -105,12 +105,15 @@ export function createFaceUpdater(vrm: VRM) {
       manager.setValue(name, MathUtils.damp(current, target, speed, delta));
     };
 
+    // 감정이 들어올 때는 빠르게, 기본 표정으로 돌아갈 때는 부드럽게 전환한다.
+    const speed = face.expression === 'neutral' ? 14 : 28;
     for (const { name } of faceOptions) {
       if (name === 'neutral') continue;
       const selected = face.expression === name;
       const target = MathUtils.lerp(selected ? 1 : 0, name === 'angry' ? 1 : 0, frownWeight);
-      weights[name] = MathUtils.damp(weights[name], target, 14, delta);
-      manager.setValue(name, weights[name] * (1 - blink)); // 표정 setValue
+      weights[name] = MathUtils.damp(weights[name], target, speed, delta);
+      manager.setValue(name, weights[name] * (1 - blink));
+      manager.setValue(name + 'Brow', weights[name]);
       moveMouth(name + 'Mouth', face.speaking ? 0 : target);
     }
     manager.setValue('blink', blink);

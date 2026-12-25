@@ -3,12 +3,13 @@ import { Mic, Square } from 'lucide-react';
 import { Button } from '~/components/ui/button';
 import MicrophoneLevel from '~/components/ui/microphoneLevel';
 import Orb from '~/components/ui/orb';
-import { useLiveSession } from '~/hooks/useLiveSession';
+import { useLiveSession, type LogEvent } from '~/hooks/useLiveSession';
 import { useMicrophone } from '~/hooks/useMicrophone';
+import { voiceEvent, voiceLabels, type VoiceMode, type VoicePhase } from '~/lib/status/voice';
 import type { TranscriptLine } from '~/lib/transcript';
 
 type VoicePanelProps = {
-  onEvent: (message: string) => void;
+  onEvent: LogEvent;
   onTranscript: (part: TranscriptLine) => void;
 };
 
@@ -19,16 +20,18 @@ function formatElapsed(ms: number) {
 }
 
 export default function VoicePanel({ onEvent, onTranscript }: VoicePanelProps) {
-  const [mode, setMode] = useState<'데모' | '라이브'>('데모');
+  const [mode, setMode] = useState<VoiceMode>('데모');
   const [demoRunning, setDemoRunning] = useState(false);
   const toggleButton = useRef<HTMLButtonElement>(null);
   const mic = useMicrophone();
   // GPT-Live 세션
-  const session = useLiveSession(mic.stream, mic.stop, onTranscript);
+  const session = useLiveSession(mic.stream, mic.stop, onTranscript, onEvent);
   const live = mode === '라이브';
   const running = live ? Boolean(mic.stream) : demoRunning;
   const busy = running || mic.pending;
-  const phase = demoRunning ? 'demo' : mic.pending ? 'pending' : session.status;
+  const phase: VoicePhase = demoRunning ? 'demo' : mic.pending ? 'pending' : session.status;
+  const { state, action, detail } = voiceLabels(mode, phase, mic.error);
+  // 타이머
   const previousPhase = useRef(phase);
   const [elapsed, setElapsed] = useState('00:00');
   const lastDuration = useRef('00:00');
@@ -40,11 +43,13 @@ export default function VoicePanel({ onEvent, onTranscript }: VoicePanelProps) {
 
   // 연결 대기와 서버의 종료 확인 시간은 대화 시간에 포함하지 않는다.
   useEffect(() => {
-    const previous = previousPhase.current;
+    const message = voiceEvent(phase, previousPhase.current, lastDuration.current, mic.error);
     previousPhase.current = phase;
+    if (phase === 'closing') setElapsed(lastDuration.current);
+    if (phase === 'idle') setElapsed('00:00');
+    if (message) onEvent(message);
 
     if (phase === 'demo' || phase === 'connected') {
-      onEvent(phase === 'demo' ? '데모 시작' : 'GPT-Live 연결됨');
       const start = performance.now();
       const readTime = () => formatElapsed(performance.now() - start);
       const timer = window.setInterval(() => setElapsed(readTime()), 250);
@@ -53,49 +58,7 @@ export default function VoicePanel({ onEvent, onTranscript }: VoicePanelProps) {
         lastDuration.current = readTime();
       };
     }
-
-    if (phase === 'pending') onEvent('마이크 연결 중');
-    else if (phase === 'connecting') onEvent('마이크 연결 완료 · GPT-Live 연결 중');
-    else if (phase === 'closing') {
-      setElapsed(lastDuration.current);
-      onEvent('라이브 종료 중');
-    } else if (phase === 'idle') {
-      setElapsed('00:00'); // 타이머 초기화
-      if (previous === 'demo') onEvent(`데모 종료 · ${lastDuration.current}`);
-      else if (previous === 'closing' || previous === 'connected') {
-        const reason = mic.error ? `오류 · ${mic.error}` : '라이브 종료';
-        onEvent(`${reason} · ${lastDuration.current}`);
-      } else if (mic.error) onEvent(`오류 · ${mic.error}`);
-      else if (previous === 'pending') onEvent('마이크 연결 취소');
-      else if (previous === 'connecting') onEvent('GPT-Live 연결 취소');
-    }
   }, [phase, mic.error, onEvent]);
-
-  let state = running ? '듣고 있어요' : '대화 대기 중';
-  let action = running ? '대화 종료' : '데모 시작';
-  let detail = '화면 미리보기 · 마이크와 API를 사용하지 않아요.';
-
-  // 마이크 상태 및 GPT-Live 세션 상태 업데이트
-  if (live) {
-    state = mic.pending ? '마이크 연결 중' : '마이크 대기 중';
-    action = mic.pending ? '취소' : '라이브 시작';
-    detail =
-      mic.error ||
-      (mic.pending
-        ? '마이크 권한을 확인하고 있어요.'
-        : '시작하면 음성이 OpenAI로 전송되며 API 요금이 발생해요.');
-
-    if (session.status === 'connecting') {
-      state = 'GPT-Live 연결 중';
-      action = '연결 취소';
-    } else if (session.status === 'connected') {
-      state = 'GPT-Live 연결됨';
-      action = '라이브 종료';
-    } else if (session.status === 'closing') {
-      state = '라이브 종료 중';
-      action = '종료 확인 중';
-    }
-  }
 
   function toggle() {
     if (!live) return setDemoRunning(!demoRunning);

@@ -1,11 +1,22 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { Activity, Bot, MessageSquareText, Trash2, UserRound } from 'lucide-react';
+import {
+  Activity,
+  BellRing,
+  Bot,
+  ChevronRight,
+  MessageSquareText,
+  Trash2,
+  UserRound,
+} from 'lucide-react';
 import { Button } from '~/components/ui/button';
+import { codexLoginLabels } from '~/lib/status/codex';
 import type { TranscriptLine } from '~/lib/transcript';
 
 type DebugPanelProps = {
-  events: { time: string; message: string }[];
+  events: { time: string; message: string; taskId?: string }[];
+  onEvent: (message: string) => void;
   onClearEvents: () => void;
+  onOpenTask: (id: string) => void;
   transcript: TranscriptLine[];
   onClearTranscript: () => void;
 };
@@ -33,20 +44,49 @@ function useLogScroll(visible: boolean, entries: unknown[]) {
 
 export default function DebugPanel({
   events,
+  onEvent,
   onClearEvents,
+  onOpenTask,
   transcript,
   onClearTranscript,
 }: DebugPanelProps) {
   const [showChat, setShowChat] = useState(false);
+  const [checkingCodex, setCheckingCodex] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
   const log = useLogScroll(!showChat, events);
   const chat = useLogScroll(showChat, transcript);
+
+  async function checkCodex() {
+    setCheckingCodex(true);
+    try {
+      const status = await window.codex.checkLogin();
+      onEvent(`Codex · ${codexLoginLabels[status]}`);
+    } catch {
+      onEvent(`Codex · ${codexLoginLabels.failed}`);
+    } finally {
+      setCheckingCodex(false);
+    }
+  }
+
+  async function previewApproval() {
+    setPreviewing(true);
+    try {
+      const decision = await window.codex.previewApproval();
+      const labels = { accept: '허용', decline: '거절', cancel: '취소' };
+      onEvent(`Codex 승인 미리보기 · ${labels[decision]}`);
+    } catch {
+      onEvent('Codex 승인창을 열지 못했어요.');
+    } finally {
+      setPreviewing(false);
+    }
+  }
 
   return (
     <section
       className='grid grid-rows-[49px_1fr] border-t border-border bg-card px-6.5 text-card-foreground'
       aria-label='Debug Panel'
     >
-      <nav className='flex items-center gap-6 border-b border-border'>
+      <nav className='flex items-center gap-3 border-b border-border min-[480px]:gap-5'>
         <button
           id='events'
           className='history-tab'
@@ -63,18 +103,48 @@ export default function DebugPanel({
         >
           <MessageSquareText /> 대화 기록
         </button>
-        <Button
-          id='clear'
-          variant='ghost'
-          size='icon-sm'
-          className='ml-auto size-7.5'
-          title='현재 기록 지우기'
-          aria-label='현재 기록 지우기'
-          disabled={showChat ? !transcript.length : !events.length}
-          onClick={showChat ? onClearTranscript : onClearEvents}
-        >
-          <Trash2 className='size-4.5' />
-        </Button>
+        <div className='ml-auto flex items-center gap-2'>
+          {import.meta.env.DEV && !showChat && (
+            <Button
+              id='preview-approval'
+              variant='outline'
+              size='sm'
+              className='h-7 gap-1 px-2 text-xs has-[>svg]:px-2'
+              title='Codex 승인창과 알림음 미리보기'
+              aria-label='Codex 승인 테스트'
+              disabled={previewing || !window.codex}
+              onClick={previewApproval}
+            >
+              <BellRing className='size-3.5' />
+              <span className='hidden min-[490px]:inline'>승인 테스트</span>
+            </Button>
+          )}
+          {!showChat && (
+            <Button
+              id='check-codex'
+              variant='outline'
+              size='sm'
+              className='h-7 px-2 text-xs'
+              title='Codex App Server 연결 및 ChatGPT 로그인 확인'
+              disabled={checkingCodex || !window.codex}
+              onClick={checkCodex}
+            >
+              {checkingCodex ? '확인 중…' : 'Codex 확인'}
+            </Button>
+          )}
+          <Button
+            id='clear'
+            variant='ghost'
+            size='icon-sm'
+            className='size-7.5'
+            title='현재 기록 지우기'
+            aria-label='현재 기록 지우기'
+            disabled={showChat ? !transcript.length : !events.length}
+            onClick={showChat ? onClearTranscript : onClearEvents}
+          >
+            <Trash2 className='size-4.5' />
+          </Button>
+        </div>
       </nav>
       <div
         id='log'
@@ -84,12 +154,23 @@ export default function DebugPanel({
         data-empty='표시할 이벤트가 없어요.'
         hidden={showChat}
       >
-        {events.map((event, index) => (
+        {events.map(({ time, message, taskId }, index) => (
           <div key={index} className='grid grid-cols-[auto_1fr] gap-2'>
-            <span className='font-mono text-xs leading-[1.75] text-muted-foreground'>
-              {event.time}
-            </span>
-            <span className='wrap-anywhere'>{event.message}</span>
+            <span className='font-mono text-xs leading-[1.75] text-muted-foreground'>{time}</span>
+            {import.meta.env.DEV && taskId ? (
+              <button
+                className='justify-between rounded-sm text-left text-primary hover:underline underline-offset-3'
+                aria-haspopup='dialog'
+                title='이벤트 상세 보기'
+                onClick={() => onOpenTask(taskId)}
+              >
+                {/* Event 상세 보기 */}
+                <span className='wrap-anywhere whitespace-pre-wrap'>{message}</span>
+                <ChevronRight className='size-4 shrink-0' />
+              </button>
+            ) : (
+              <span className='wrap-anywhere whitespace-pre-wrap'>{message}</span>
+            )}
           </div>
         ))}
       </div>

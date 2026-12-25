@@ -6,23 +6,21 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import AvatarControls from '~/components/layout/avatarControls';
 import { Button } from '~/components/ui/button';
+import { initialPose, poseOptions, type PoseState } from '~/lib/status/avatar';
+import { faceOptions } from '~/lib/status/expression';
 import { cn } from '~/lib/utils';
-import { faceOptions } from '~/lib/vrm/expression';
-import { separateMouthShapes } from '~/lib/vrm/face';
-import { createPoseController, type PoseState } from '~/lib/vrm/pose';
+import { separateFaceShapes } from '~/lib/vrm/face';
+import { createPoseController } from '~/lib/vrm/pose';
 import '../app.css';
 
 const desktop = new URLSearchParams(window.location.search).has('desktop');
+const poseIcons = { thinking: MessageCircleQuestionMark, focus: CodeXml, pointing: Pointer };
 
 function VrmViewer() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState<Electron.Size & { percent: number }>();
   const [message, setMessage] = useState(desktop ? '' : '모델을 불러오고 있어요.');
-  const [preview, setPreview] = useState<PoseState>({
-    pose: 'idle',
-    expression: 'neutral',
-    speaking: false,
-  });
+  const [preview, setPreview] = useState<PoseState>(initialPose);
   const readPreview = useEffectEvent(() => preview);
 
   useEffect(() => {
@@ -66,8 +64,7 @@ function VrmViewer() {
       avatar = vrm;
 
       VRMUtils.rotateVRM0(vrm);
-      // 입 모양 분리
-      separateMouthShapes(vrm);
+      separateFaceShapes(vrm);
       // 얼굴의 수백 개 셰이프키를 VRM 표정 단위로 합쳐 GPU 사용량을 줄임
       VRMUtils.combineMorphs(vrm);
       // 메시별로 쓰지 않는 정점을 빼고, 같은 뼈의 변환은 한 번만 계산
@@ -203,12 +200,13 @@ function VrmViewer() {
         if (now + 0.5 < nextFrame) return requestFrame();
 
         const state = readPreview();
+        const activePose = desktop ? window.vrmWindow.getPose() : state.pose;
         const mouth = desktop ? window.vrmWindow.getMouth() : undefined;
         const expression = desktop ? window.vrmWindow.getExpression() : state.expression;
         const cursor = window.vrmCursor.getPosition();
         const moved = cursor?.x !== lastCursor?.x || cursor?.y !== lastCursor?.y;
         const reacting = !!mouth || expression !== state.expression;
-        if (moved || state !== lastPreview || state.pose !== 'idle' || state.speaking || reacting) {
+        if (moved || state !== lastPreview || activePose !== 'idle' || state.speaking || reacting) {
           lastActive = now;
         }
         lastCursor = cursor;
@@ -221,13 +219,16 @@ function VrmViewer() {
         const delta = Math.min((now - lastFrame) / 1000, 0.1);
         lastFrame = now;
 
-        pose.update(desktop ? { ...state, expression, speaking: !!mouth, mouth } : state, {
-          elapsedMs: now - start,
-          delta,
-          cursor,
-          eyeLevel,
-          camera,
-        });
+        pose.update(
+          desktop ? { ...state, pose: activePose, expression, speaking: !!mouth, mouth } : state,
+          {
+            elapsedMs: now - start,
+            delta,
+            cursor,
+            eyeLevel,
+            camera,
+          },
+        );
         // 확대·축소 중에는 zoom이 화면 주사율에 맞춰 그린다. 물리 계산 주기는 유지한다.
         if (!zoomFrame) render();
         // 고주사율 화면에서도 다음 프레임 직전까지는 쉬고, 마지막 10ms만 화면 갱신에 맞춘다.
@@ -298,36 +299,23 @@ function VrmViewer() {
               </Button>
             ))}
           </div>
-          <Button
-            size='sm'
-            variant='secondary'
-            aria-pressed={preview.pose === 'thinking'}
-            onClick={() => togglePose('thinking')}
-            className='rounded-xl px-3 aria-pressed:bg-primary/20 aria-pressed:text-primary'
-          >
-            <MessageCircleQuestionMark />
-            고민하기
-          </Button>
-          <Button
-            size='sm'
-            variant='secondary'
-            aria-pressed={preview.pose === 'focus'}
-            onClick={() => togglePose('focus')}
-            className='rounded-xl px-3 aria-pressed:bg-primary/20 aria-pressed:text-primary'
-          >
-            <CodeXml />
-            집중하기
-          </Button>
-          <Button
-            size='sm'
-            variant='secondary'
-            aria-pressed={preview.pose === 'pointing'}
-            onClick={() => togglePose('pointing')}
-            className='rounded-xl px-3 aria-pressed:bg-primary/20 aria-pressed:text-primary'
-          >
-            <Pointer />
-            가리키기
-          </Button>
+          {/* 자세 버튼 그룹 */}
+          {poseOptions.map(({ name, label }) => {
+            const Icon = poseIcons[name];
+            return (
+              <Button
+                key={name}
+                size='sm'
+                variant='secondary'
+                aria-pressed={preview.pose === name}
+                onClick={() => togglePose(name)}
+                className='rounded-xl px-3 aria-pressed:bg-primary/20 aria-pressed:text-primary'
+              >
+                <Icon />
+                {label}
+              </Button>
+            );
+          })}
           <Button
             size='sm'
             aria-pressed={preview.speaking}
