@@ -1,7 +1,7 @@
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { app, BrowserWindow, ipcMain, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { openai } from './openai';
+import { createLiveSession, openai } from './openai';
 
 // Electron 애플리케이션 초기화
 app.whenReady().then(() => {
@@ -32,6 +32,40 @@ app.whenReady().then(() => {
     !app.isPackaged && devURL
       ? new URL(devURL).href
       : pathToFileURL(join(__dirname, '../renderer/index.html')).href;
+
+  function isAppFrame(event: IpcMainEvent | IpcMainInvokeEvent) {
+    return (
+      event.sender === win.webContents &&
+      event.senderFrame === win.webContents.mainFrame &&
+      event.senderFrame.url === pageURL
+    );
+  }
+
+  let pendingSession: AbortController | undefined;
+  ipcMain.handle('live:connect', async (event, sdp: unknown) => {
+    if (
+      !isAppFrame(event) ||
+      typeof sdp !== 'string' ||
+      !sdp.startsWith('v=0') ||
+      sdp.length > 65_536
+    ) {
+      return { error: '잘못된 음성 연결 요청이에요.' };
+    }
+    if (pendingSession) return { error: '이미 연결 중이에요.' };
+
+    pendingSession = new AbortController();
+    try {
+      return await createLiveSession(sdp, pendingSession.signal);
+    } finally {
+      pendingSession = undefined;
+    }
+  });
+
+  ipcMain.on('live:cancel', (event) => {
+    if (isAppFrame(event)) pendingSession?.abort();
+  });
+  win.webContents.on('did-start-loading', () => pendingSession?.abort());
+  win.on('closed', () => pendingSession?.abort());
 
   // 현재 앱의 메인 화면에서 요청한 마이크만 허용한다.
   const { session } = win.webContents;

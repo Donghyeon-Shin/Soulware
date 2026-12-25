@@ -1,0 +1,139 @@
+import { useEffect, useRef, useState } from 'react';
+
+type Status = 'connecting' | 'connected' | 'closing';
+
+// GPT-Live 세션 생성 요청 및 연결 상태 관리
+export function useLiveSession(
+  stream: MediaStream | null,
+  stopMicrophone: (message?: string) => void,
+) {
+  const [status, setStatus] = useState<Status>('connecting');
+  const stopSession = useRef<(() => void) | null>(null);
+
+  // 마이크 권한이 승인되어 스트림이 생겼을 때만 연결
+  useEffect(() => {
+    if (!stream) {
+      setStatus('connecting');
+      return;
+    }
+    if (!window.liveSession?.connect) {
+      stopMicrophone('음성 연결 기능을 불러오지 못했어요. 앱을 다시 실행해 주세요.');
+      return;
+    }
+
+    const peer = new RTCPeerConnection(); // WebRTC 연결 생성
+    const [track] = stream.getAudioTracks();
+    peer.addTrack(track, stream);
+    const events = peer.createDataChannel('oai-events'); // 데이터 통신 채널
+    let requestPending = false;
+    let started = false;
+    let disposed = false;
+    let timeout = window.setTimeout(() => finish('음성 연결 시간이 초과됐어요.'), 25_000);
+    let disconnectTimeout: number | undefined;
+
+    function dispose() {
+      if (disposed) return;
+      disposed = true;
+      window.clearTimeout(timeout);
+      window.clearTimeout(disconnectTimeout);
+      events.close();
+      peer.close();
+      stopSession.current = null;
+
+      // Main에서 아직 응답을 기다리는 요청만 중단한다.
+      if (requestPending) {
+        try {
+          window.liveSession.cancel();
+        } catch {
+          console.warn('세션 생성 취소 요청을 전달하지 못했어요.');
+        }
+      }
+    }
+
+    function finish(message?: string) {
+      if (disposed) return;
+      dispose();
+      stopMicrophone(message);
+    }
+
+    stopSession.current = () => {
+      if (!started || events.readyState !== 'open') return finish();
+
+      // 종료 확인을 기다리는 동안 추가 음성을 보내지 않음
+      track.enabled = false;
+      setStatus('closing');
+      try {
+        events.send(JSON.stringify({ type: 'session.close' }));
+      } catch {
+        return disconnected();
+      }
+      timeout = window.setTimeout(() => finish('서버의 종료 확인을 받지 못했어요.'), 15_000);
+    };
+
+    events.onmessage = ({ data }) => {
+      if (disposed) return;
+      let event;
+      try {
+        event = JSON.parse(data);
+      } catch {
+        return finish('GPT-Live 응답을 읽을 수 없어요.');
+      }
+      if (event?.type === 'session.started' && !started) {
+        window.clearTimeout(timeout);
+        started = true;
+        setStatus('connected');
+      } else if (event?.type === 'session.closed') {
+        if (!started) return finish('연결이 완료되기 전에 서버가 세션을 종료했어요.');
+        if (event.reason === 'close_requested') return finish();
+        if (event.reason === 'connection_lost') return disconnected();
+        finish('서버가 GPT-Live 세션을 종료했어요.');
+      } else if (event?.type === 'error') {
+        finish('GPT-Live 세션 오류가 발생했어요.');
+      }
+    };
+
+    function disconnected() {
+      finish('음성 연결이 끊겼어요.');
+    }
+
+    events.onclose = disconnected;
+    events.onerror = disconnected;
+    peer.onconnectionstatechange = () => {
+      window.clearTimeout(disconnectTimeout);
+      if (peer.connectionState === 'disconnected') {
+        disconnectTimeout = window.setTimeout(disconnected, 5_000);
+      }
+      if (peer.connectionState === 'failed') disconnected();
+    };
+
+    // 연결 후보가 모두 모이면 Main에서 SDP 제안에 대한 응답을 받아 적용
+    peer.onicegatheringstatechange = async () => {
+      if (disposed || peer.iceGatheringState !== 'complete') return;
+      peer.onicegatheringstatechange = null;
+      const sdp = peer.localDescription?.sdp;
+      if (!sdp) return disconnected();
+
+      let answer;
+      requestPending = true;
+      try {
+        answer = await window.liveSession.connect(sdp);
+      } catch {
+        answer = { error: '세션 생성 요청을 전달하지 못했어요.' };
+      }
+      requestPending = false;
+      if (disposed) return;
+      if ('error' in answer) return finish(answer.error);
+      await peer.setRemoteDescription({ type: 'answer', sdp: answer.sdp }).catch(disconnected);
+    };
+    void peer.setLocalDescription().catch(disconnected);
+    return dispose;
+  }, [stream, stopMicrophone]);
+
+  function stop() {
+    // 연결 중에는 종료 콜백 등록을 기다리지 않고 스트림을 비워 위의 정리 함수를 실행한다.
+    if (status === 'connecting') return stopMicrophone();
+    stopSession.current?.();
+  }
+
+  return { status: stream ? status : 'idle', stop };
+}

@@ -3,12 +3,15 @@ import { Mic, Square } from 'lucide-react';
 import { Button } from '~/components/ui/button';
 import MicrophoneLevel from '~/components/ui/microphoneLevel';
 import Orb from '~/components/ui/orb';
+import { useLiveSession } from '~/hooks/useLiveSession';
 import { useMicrophone } from '~/hooks/useMicrophone';
 
 export default function VoicePanel() {
   const [mode, setMode] = useState<'데모' | '라이브'>('데모');
   const [demoRunning, setDemoRunning] = useState(false);
   const mic = useMicrophone();
+  // GPT-Live 세션
+  const session = useLiveSession(mic.stream, mic.stop);
   const live = mode === '라이브';
   const running = live ? Boolean(mic.stream) : demoRunning;
   const busy = running || mic.pending;
@@ -17,15 +20,32 @@ export default function VoicePanel() {
   let action = running ? '대화 종료' : '데모 시작';
   let detail = '화면 미리보기 · 마이크와 API를 사용하지 않아요.';
 
-  // 마이크 상태 업데이트
+  // 마이크 상태 및 GPT-Live 세션 상태 업데이트
   if (live) {
-    state = mic.pending ? '마이크 연결 중' : running ? '마이크 켜짐' : '마이크 대기 중';
-    action = mic.pending ? '취소' : running ? '마이크 끄기' : '라이브 시작';
+    state = mic.pending ? '마이크 연결 중' : '마이크 대기 중';
+    action = mic.pending ? '취소' : '라이브 시작';
     detail =
       mic.error ||
       (mic.pending
         ? '마이크 권한을 확인하고 있어요.'
-        : '마이크를 켜면 입력 음량을 확인할 수 있어요.');
+        : '시작하면 음성이 OpenAI로 전송되며 API 요금이 발생해요.');
+
+    if (session.status === 'connecting') {
+      state = 'GPT-Live 연결 중';
+      action = '연결 취소';
+    } else if (session.status === 'connected') {
+      state = 'GPT-Live 연결됨';
+      action = '라이브 종료';
+    } else if (session.status === 'closing') {
+      state = '라이브 종료 중';
+      action = '종료 확인 중';
+    }
+  }
+
+  function toggle() {
+    if (!live) return setDemoRunning(!demoRunning);
+    if (session.status === 'idle') return mic.toggle();
+    session.stop();
   }
 
   return (
@@ -84,7 +104,8 @@ export default function VoicePanel() {
         id='toggle'
         variant={busy ? 'destructive' : 'default'}
         aria-pressed={running}
-        onClick={live ? mic.toggle : () => setDemoRunning(!demoRunning)}
+        disabled={session.status === 'closing'}
+        onClick={toggle}
         className='h-full w-full max-w-115 justify-self-center gap-2.5 rounded-xl text-base font-bold active:scale-99'
       >
         {busy ? <Square className='size-5 fill-current' /> : <Mic className='size-5' />}

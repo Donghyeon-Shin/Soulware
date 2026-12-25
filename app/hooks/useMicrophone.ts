@@ -1,9 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 export function useMicrophone() {
   const [requested, setRequested] = useState(false);
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [error, setError] = useState('');
+
+  const stop = useCallback((message = '') => {
+    setRequested(false);
+    setStream(null);
+    setError(message);
+  }, []);
 
   useEffect(() => {
     if (!requested) return;
@@ -16,17 +22,14 @@ export function useMicrophone() {
     }
 
     function fail(message: string) {
-      if (cancelled) return;
-      setRequested(false);
-      setStream(null);
-      setError(message);
+      if (!cancelled) stop(message);
     }
 
     async function open() {
       try {
         // 마이크 권한 요청
         mic = await navigator.mediaDevices.getUserMedia({ audio: true });
-        // 권한을 기다리는 동안 취소하거나 화면을 닫은 경우에도 즉시 해제한다.
+        // 권한을 기다리는 동안 취소하거나 화면을 닫은 경우에도 즉시 해제
         if (cancelled) return release();
 
         const [track] = mic.getAudioTracks();
@@ -51,14 +54,14 @@ export function useMicrophone() {
       cancelled = true;
       release();
     };
-  }, [requested]);
+  }, [requested, stop]);
 
   // 마이크 연결 초기화
   function toggle() {
+    if (requested) return stop();
     setError('');
-    setStream(null);
-    setRequested(!requested);
+    setRequested(true);
   }
 
-  return { stream, pending: requested && !stream, error, toggle };
+  return { stream, pending: requested && !stream, error, toggle, stop };
 }
