@@ -21,6 +21,7 @@ app.whenReady().then(() => {
     minWidth: 420,
     minHeight: 610,
     title: 'Soulware',
+    show: false, // 처음에는 아바타만 표시하고, 조작바에서 음성 패널을 연다.
     frame: false,
     backgroundColor: '#0a0a0a',
     webPreferences: {
@@ -114,7 +115,7 @@ app.whenReady().then(() => {
   win.loadURL(pageURL);
 
   // 패널을 최소화해도 아바타는 유지하고, 패널을 닫을 때 함께 종료
-  const avatar = createVrmWindow('desktop');
+  const avatar = createVrmWindow('desktop', win);
   win.once('closed', () => {
     pendingSession?.abort();
     if (!avatar.isDestroyed()) avatar.close();

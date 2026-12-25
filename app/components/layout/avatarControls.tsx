@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Minus, Move, Plus } from 'lucide-react';
+import { Minus, Move, PanelRightClose, PanelRightOpen, Plus } from 'lucide-react';
 import { Button } from '~/components/ui/button';
 import { cn } from '~/lib/utils';
 
@@ -11,6 +11,11 @@ type AvatarControlsProps = {
 export default function AvatarControls({ percent, onResize }: AvatarControlsProps) {
   const toolbar = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
+  const [panelVisible, setPanelVisible] = useState<boolean>();
+  const panelAction = panelVisible ? '음성 패널 숨기기' : '음성 패널 열기';
+
+  // VRM 단독 실행에서는 패널 상태를 받지 않으므로 버튼을 표시하지 않는다.
+  useEffect(() => window.vrmWindow.onPanelVisibility(setPanelVisible), []);
 
   useEffect(() => {
     // 클릭 통과 중에도 시선 추적용 커서 좌표로 도구 모음 위에 있는지 확인
@@ -41,7 +46,7 @@ export default function AvatarControls({ percent, onResize }: AvatarControlsProp
     <div
       ref={toolbar}
       role='group'
-      aria-label='아바타 위치 및 크기'
+      aria-label='아바타 조작'
       inert={!visible}
       className={cn(
         'absolute bottom-3 left-3 flex items-center rounded-2xl border border-white/15 bg-neutral-950/90 p-1 shadow-lg transition-opacity select-none [&_button]:text-neutral-200',
@@ -84,6 +89,23 @@ export default function AvatarControls({ percent, onResize }: AvatarControlsProp
       >
         <Plus />
       </Button>
+      {panelVisible !== undefined && (
+        <>
+          <div className='mx-1.5 h-4 w-px bg-white/15' />
+          <Button
+            variant='ghost'
+            size='sm'
+            className='w-18 gap-1.5 rounded-xl text-xs'
+            title={panelAction}
+            aria-label={panelAction}
+            aria-expanded={panelVisible}
+            onClick={() => window.vrmWindow.togglePanel()}
+          >
+            {panelVisible ? <PanelRightClose /> : <PanelRightOpen className='text-primary' />}
+            패널
+          </Button>
+        </>
+      )}
     </div>
   );
 }

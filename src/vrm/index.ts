@@ -41,7 +41,7 @@ function trackCursor(win: BrowserWindow, pageURL: string, getBounds: () => Elect
   win.once('closed', () => clearInterval(timer));
 }
 
-export function createVrmWindow(mode: 'desktop' | 'preview') {
+export function createVrmWindow(mode: 'desktop' | 'preview', voicePanel?: BrowserWindow) {
   const devURL = process.env.ELECTRON_RENDERER_URL;
   const page =
     !app.isPackaged && devURL
@@ -76,7 +76,9 @@ export function createVrmWindow(mode: 'desktop' | 'preview') {
       contextIsolation: true,
     },
   });
-  const getBounds = desktop ? setupDesktopWindow(win, page.href) : () => win.getContentBounds();
+  const getBounds = desktop
+    ? setupDesktopWindow(win, page.href, voicePanel)
+    : () => win.getContentBounds();
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event) => event.preventDefault());
   trackCursor(win, page.href, getBounds);

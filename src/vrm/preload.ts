@@ -42,6 +42,15 @@ const vrmWindow = {
   // 음성 패널이 새로고침되거나 응답을 멈춰도 입이 열린 채 남지 않도록 한다.
   getMouth: () => (performance.now() - lastMouthAt < 180 ? mouth : undefined),
   setControlsActive: (active: boolean) => ipcRenderer.send('vrm:controls', active),
+  togglePanel: () => ipcRenderer.send('vrm:panel', 'toggle'),
+  onPanelVisibility(callback: (visible: boolean) => void) {
+    const listener = (_event: Electron.IpcRendererEvent, visible: boolean) => callback(visible);
+    ipcRenderer.on('vrm:panel-visible', listener);
+    ipcRenderer.send('vrm:panel', 'current');
+    return () => {
+      ipcRenderer.removeListener('vrm:panel-visible', listener);
+    };
+  },
   scale: (
     action: 'current' | 'larger' | 'smaller' | 'reset',
   ): Promise<Electron.Size & { percent: number }> => ipcRenderer.invoke('vrm:scale', action),

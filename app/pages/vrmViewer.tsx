@@ -149,10 +149,10 @@ function VrmViewer() {
       }
 
       function zoomTo(width: number, height: number) {
-        // 연달아 확대해도 캔버스를 매번 다시 만들지 않도록 전환 동안만 창 전체를 쓴다.
+        // 창 크기 변경이 렌더러에 반영되기 전에도 확대할 목표 크기를 먼저 확보한다.
         const continuing = zoomFrame !== 0;
         cancelAnimationFrame(zoomFrame);
-        if (width > surface.clientWidth) view.setSize(window.innerWidth, window.innerHeight);
+        if (width > surface.clientWidth) view.setSize(width, height);
         const { clientWidth: canvasWidth, clientHeight: canvasHeight } = surface;
         const from = visibleWidth;
         const start = performance.now();
