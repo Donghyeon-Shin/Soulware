@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { Expression } from '../../app/lib/vrm/expression';
 import type { Mouth } from '../../app/lib/vrm/lipSync';
-import type { Task, TaskContext } from '../task/types';
+import type { Task, TaskContext, TaskReport } from '../task/types';
 import type { LiveAnswer } from './openai';
 
 const windowControls = {
@@ -16,7 +16,7 @@ const windowControls = {
   },
 };
 
-type RegisteredTask = Pick<Task, 'id' | 'status'> & { debugContext?: TaskContext };
+type RegisteredTask = Pick<Task, 'id' | 'number' | 'status'> & { debugContext?: TaskContext };
 
 // GPT-Live 세션 통신
 const liveSession = {
@@ -25,9 +25,7 @@ const liveSession = {
   // 작업 등록
   registerTask: (delegationId: string, context: TaskContext): Promise<RegisteredTask | undefined> =>
     ipcRenderer.invoke('task:register', delegationId, context),
-  analyzeTask: (
-    id: string,
-  ): Promise<Pick<Task, 'status' | 'analysis' | 'question' | 'error'> | undefined> =>
+  analyzeTask: (id: string): Promise<TaskReport[] | undefined> =>
     ipcRenderer.invoke('task:analyze', id),
   // 입 모양
   setMouth: (mouth: Mouth | null) => ipcRenderer.send('live:mouth', mouth),

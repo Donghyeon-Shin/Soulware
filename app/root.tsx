@@ -21,9 +21,11 @@ function Root() {
     const preview = task?.preview;
     if (task?.update) {
       // 분석 중 지운 내역은 복원하지 않는다.
-      if (preview && previews.current.has(task.id)) {
-        previews.current.set(task.id, preview);
-        setSelected((current) => (current?.id === task.id ? preview : current));
+      const original = previews.current.get(task.id);
+      if (original) {
+        const updated = { ...original, ...task.update };
+        previews.current.set(task.id, updated);
+        setSelected((current) => (current?.id === task.id ? updated : current));
       }
       setEvents((previous) =>
         previous.map((event) => (event.taskId === task.id ? { ...event, message } : event)),

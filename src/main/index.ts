@@ -106,7 +106,7 @@ app.whenReady().then(() => {
       context.originalRequest,
       context.recentConversation, // 최근 대화 내역
     );
-    const result = { id: task.id, status: task.status };
+    const result = { id: task.id, number: task.number, status: task.status };
     // 개발 모드에서만 실제로 등록된 원문과 대화를 확인할 수 있다.
     if (!app.isPackaged && devURL) {
       const { originalRequest, recentConversation } = task;
@@ -120,11 +120,23 @@ app.whenReady().then(() => {
     if (!isAppFrame(event) || !openai || !taskManager || typeof id !== 'string') return;
     const manager = taskManager;
     const task = await analyzeTask(openai, manager, id, taskController.signal);
-    if (manager !== taskManager) return { status: 'cancelled' };
-    if (!task) return;
-    const { status, analysis, question, error } = task;
-    if (!app.isPackaged && devURL) return { status, analysis, question, error };
-    return { status };
+    if (!task) {
+      const previous = manager.get(id);
+      if (manager !== taskManager && previous && !previous.changedBy) {
+        return [{ id, number: previous.number, status: 'cancelled' }];
+      }
+      return []; // 다른 위임이 중단한 분석은 그 위임의 응답에서 이미 갱신한다.
+    }
+
+    // 이번 위임과 이 위임이 바꾼 기존 작업을 함께 갱신한다.
+    const changed = manager.list().filter((item) => item.changedBy?.number === task.number);
+    return [task, ...changed].map(
+      ({ id, number, status, changedBy, analysis, question, result, error }) => {
+        const state = { id, number, status, changedBy };
+        if (!app.isPackaged && devURL) return { ...state, analysis, question, result, error };
+        return state;
+      },
+    );
   });
 
   function disconnectLive() {

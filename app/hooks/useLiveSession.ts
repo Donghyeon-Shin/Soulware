@@ -2,19 +2,35 @@ import { useEffect, useRef, useState } from 'react';
 import { playResponse } from '~/lib/livePlayback';
 import { getTaskContext, type TranscriptLine } from '~/lib/transcript';
 import { createExpressionTracker } from '~/lib/vrm/expression';
-import type { Task, TaskContext } from '../../src/task/types';
+import type { TaskContext, TaskReport } from '../../src/task/types';
 
 export type TaskPreview = TaskContext &
-  Pick<Task, 'id' | 'status' | 'analysis' | 'question' | 'error'> & {
+  TaskReport & {
     title: string;
     elapsed: string;
   };
 export type LogEvent = (
   message: string,
-  task?: { id: string; preview?: TaskPreview; update?: boolean },
+  task?: { id: string; preview?: TaskPreview; update?: TaskReport },
 ) => void;
 
 type Status = 'connecting' | 'connected' | 'closing';
+
+// Task label 표시
+function taskLabel({ status, changedBy, analysis }: TaskReport) {
+  if (changedBy) {
+    const action = changedBy.intent === 'cancel' ? '취소됨' : '대체됨';
+    return `${action} · 위임 #${changedBy.number}`;
+  }
+  if (status === 'cancelled') return '분석 취소';
+  if (status === 'failed') return '분석 실패';
+  if (status === 'clarifying') return '확인 필요';
+  if (analysis?.intent === 'cancel') return '취소 처리';
+  if (analysis?.intent === 'correct') return '정정 반영';
+  if (analysis?.intent === 'clarify') return '보충 반영';
+  if (analysis?.intent === 'status') return '상태 확인';
+  return '분석 완료';
+}
 
 // GPT-Live 세션 생성 요청 및 연결 상태 관리
 export function useLiveSession(
@@ -45,7 +61,6 @@ export function useLiveSession(
     const taskParts: TranscriptLine[] = [];
     const delegations = new Map<string, { afterMs: number; offsetMs: number; failed: boolean }>();
     let lastDelegationMs = -1;
-    let registeredCount = 0;
     let playback: ReturnType<typeof playResponse> | undefined;
     let sessionStart = 0;
     let disposed = false;
@@ -140,27 +155,31 @@ export function useLiveSession(
         onEvent('작업 위임 등록 실패');
         return;
       }
-      const title = `작업 위임 #${++registeredCount}`;
+      const title = `작업 위임 #${task.number}`;
       const elapsed = `연결 후 ${(range.offsetMs / 1000).toFixed(1)}초`;
       const history = `이전 대화 ${context.recentConversation.length}개`;
       const preview: TaskPreview | undefined =
         import.meta.env.DEV && task.debugContext
-          ? { ...task.debugContext, id: task.id, status: 'analyzing', title, elapsed }
+          ? {
+              ...task.debugContext,
+              id: task.id,
+              number: task.number,
+              status: 'analyzing',
+              title,
+              elapsed,
+            }
           : undefined;
       onEvent(`${title} 등록 · 분석 중 · ${history}`, { id: task.id, preview });
 
       // 각 위임은 독립적으로 분석한다. 먼저 등록된 작업의 응답을 기다리지 않는다.
-      const result = await window.liveSession.analyzeTask(task.id).catch(() => undefined);
-      const report = result ?? { status: 'failed' as const, error: '분석 결과를 받지 못했어요.' };
-      let label = '분석 실패';
-      if (report.status === 'analyzed') label = '분석 완료';
-      if (report.status === 'clarifying') label = '원문 없음';
-      if (report.status === 'cancelled') label = '분석 취소';
-      onEvent(`${title} · ${label} · ${history}`, {
-        id: task.id,
-        preview: preview && { ...preview, ...report },
-        update: true,
-      });
+      const reports = await window.liveSession.analyzeTask(task.id).catch(() => undefined);
+      const updates: TaskReport[] = reports ?? [
+        { id: task.id, number: task.number, status: 'failed', error: '분석 결과를 받지 못했어요.' },
+      ];
+      for (const update of updates) {
+        const label = `작업 위임 #${update.number} · ${taskLabel(update)}`;
+        onEvent(update.id === task.id ? `${label} · ${history}` : label, { id: update.id, update });
+      }
     }
 
     events.onmessage = ({ data }) => {

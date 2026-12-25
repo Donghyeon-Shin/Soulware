@@ -20,7 +20,7 @@ const intentLabels = {
 
 export default function TaskDetails({ task, onClose }: TaskDetailsProps) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const { originalRequest, recentConversation, analysis } = task;
+  const { originalRequest, recentConversation, analysis, changedBy } = task;
 
   useLayoutEffect(() => {
     dialog.current?.showModal();
@@ -71,11 +71,22 @@ export default function TaskDetails({ task, onClose }: TaskDetailsProps) {
               )}
             </h3>
             {task.status === 'analyzing' && <p>요청과 이전 작업을 확인하고 있어요.</p>}
-            {task.status === 'cancelled' && <p>라이브가 종료되어 분석을 중단했어요.</p>}
-            {task.status === 'clarifying' && <p>요청 원문이 없어 분석을 건너뛰었어요.</p>}
+            {task.status === 'cancelled' && !changedBy && (
+              <p>라이브가 종료되어 분석을 중단했어요.</p>
+            )}
+            {changedBy && (
+              <p className='text-primary'>
+                위임 #{changedBy.number}에서{' '}
+                {changedBy.intent === 'cancel' ? '취소했어요.' : '이 요청을 대체했어요.'}
+              </p>
+            )}
+            {task.status === 'clarifying' && !originalRequest && (
+              <p>요청 원문이 없어 분석을 건너뛰었어요.</p>
+            )}
             {task.error && <p className='text-destructive'>{task.error}</p>}
             {analysis && <p>{analysis.summary}</p>}
-            {analysis?.question && <p className='text-primary'>{analysis.question}</p>}
+            {task.question && <p className='text-primary'>{task.question}</p>}
+            {task.result && <p className='text-primary'>{task.result}</p>}
           </section>
           <section>
             <h3 className='mb-2 font-semibold text-foreground'>

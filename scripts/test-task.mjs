@@ -44,7 +44,9 @@ test('앞 작업이 분석 중이어도 새 정정을 처리하고, 동일한 �
   assert.equal(body.store, false);
   assert.equal(body.text.format.strict, true);
   assert.equal(options.maxRetries, 0);
-  assert.equal(options.signal, signal);
+  assert.equal(requests[0].options.signal.aborted, true);
+  assert.equal(options.signal.aborted, false);
+  assert.equal(signal.aborted, false);
   assert.deepEqual(JSON.parse(body.input), {
     tasks: [{ number: 1, status: 'analyzing', request: first.originalRequest }],
     originalRequest: second.originalRequest,
@@ -52,7 +54,10 @@ test('앞 작업이 분석 중이어도 새 정정을 처리하고, 동일한 �
   });
   assert.equal(result.status, 'analyzed');
   assert.deepEqual(result.analysis, correction);
-  assert.equal(manager.get(first.id).status, 'analyzing');
+  const replaced = manager.get(first.id);
+  assert.equal(replaced.status, 'cancelled');
+  assert.deepEqual(replaced.changedBy, { number: 2, intent: 'correct' });
+  assert.equal(replaced.originalRequest, '이만가수 찾아줘');
   finish(
     response({
       ...correction,
@@ -61,8 +66,70 @@ test('앞 작업이 분석 중이어도 새 정정을 처리하고, 동일한 �
       question: '수학 이야기야?',
     }),
   );
-  assert.equal((await pending).analysis.question, '수학 이야기야?');
+  assert.equal(await pending, undefined);
+  assert.equal(manager.get(first.id), replaced);
   assert.equal(manager.get(second.id), result);
+});
+
+function decide(manager, request, intent, targetTaskNumber, question = null) {
+  const task = manager.create(request, request);
+  manager.update(task.id, { status: 'analyzing' });
+  return manager.applyAnalysis(task.id, { intent, targetTaskNumber, summary: request, question });
+}
+
+test('취소는 지정한 작업만 중단하고 늦은 결과나 중복 요청은 무시한다', () => {
+  const manager = createTaskManager();
+  const first = decide(manager, '문서 정리', 'new', null);
+  manager.update(first.id, { status: 'running', ...plan });
+  const second = decide(manager, '폴더 검색', 'new', null);
+  const cancel = decide(manager, '첫 번째 작업 취소해', 'cancel', first.number);
+  assert.equal(cancel.status, 'completed');
+  assert.equal(manager.get(first.id).status, 'cancelled');
+  assert.deepEqual(manager.get(first.id).changedBy, { number: cancel.number, intent: 'cancel' });
+  assert.equal(manager.get(second.id), second);
+  assert.equal(manager.update(first.id, { status: 'completed', result: '늦은 결과' }), undefined);
+  assert.equal(manager.applyAnalysis(cancel.id, cancel.analysis), undefined);
+});
+
+test('조건을 보충할 때 기존 승인과 실행 계획을 승계하지 않는다', () => {
+  const manager = createTaskManager();
+  const first = decide(manager, 'PDF 개수 조회', 'new', null);
+  manager.update(first.id, { status: 'awaitingApproval', ...plan });
+  const next = decide(manager, '다운로드 폴더에서 PDF와 TXT 개수 조회', 'clarify', first.number);
+  assert.equal(manager.get(first.id).changedBy.intent, 'clarify');
+  assert.equal(manager.update(first.id, { status: 'running', ...plan }), undefined);
+  assert.equal(next.status, 'analyzed');
+  assert.equal(next.executor, undefined);
+  assert.equal(next.instruction, undefined);
+  assert.equal(next.analysis.targetTaskNumber, first.number);
+});
+
+test('상태와 가능 여부는 조회만 하고 대상이 모호하거나 종료됐으면 재확인을 기다린다', () => {
+  const manager = createTaskManager();
+  const first = decide(manager, '문서 요약', 'new', null);
+  const status = decide(manager, '어디까지 했어?', 'status', first.number);
+  assert.match(status.result, /#1.*analyzed/);
+  decide(manager, '취소할 수 있어?', 'capability', first.number);
+  const unclear = decide(manager, '그거', 'unknown', null, '무엇을 말하는 거야?');
+  assert.equal(unclear.status, 'clarifying');
+  assert.equal(unclear.question, '무엇을 말하는 거야?');
+  assert.equal(decide(manager, '취소해', 'cancel', null).status, 'clarifying');
+  assert.equal(manager.get(first.id), first);
+  const finished = manager.update(first.id, { status: 'completed', result: '완료' });
+  assert.equal(decide(manager, '요약 취소', 'cancel', first.number).status, 'clarifying');
+  assert.equal(manager.get(first.id), finished);
+});
+
+test('같은 대상의 더 늦은 정정 응답은 이미 반영된 취소를 바꾸지 않는다', () => {
+  const manager = createTaskManager();
+  const first = decide(manager, '검색', 'new', null);
+  const earlier = manager.create('correction', '정정');
+  manager.update(earlier.id, { status: 'analyzing' });
+  const latest = decide(manager, '첫 검색은 취소', 'cancel', first.number);
+  const stale = manager.applyAnalysis(earlier.id, correction);
+  assert.notEqual(stale.status, 'analyzed');
+  assert.equal(manager.get(first.id).changedBy.number, latest.number);
+  assert.equal(manager.get(latest.id), latest);
 });
 
 test('요청 원문이 없으면 과금 없이 재확인이 필요하다고 표시한다', async () => {

@@ -1,6 +1,6 @@
 export type TaskExecutor = 'codex' | 'computerUse' | 'llm';
 
-// 이번 단계에서는 판단만 저장하고, 대상 작업에는 반영하지 않는다.
+// GPT가 판단한 발화의 의도와 대상
 export type TaskAnalysis = Readonly<{
   intent: 'new' | 'correct' | 'clarify' | 'cancel' | 'status' | 'capability' | 'unknown';
   targetTaskNumber: number | null;
@@ -16,7 +16,9 @@ export type TaskUpdate =
   | { status: 'awaitingApproval' | 'running'; executor: TaskExecutor; instruction: string }
   | { status: 'completed'; result: string }
   | { status: 'failed'; error: string }
-  | { status: 'cancelled' };
+  | { status: 'cancelled'; changedBy?: TaskChange };
+
+export type TaskChange = Readonly<{ number: number; intent: 'correct' | 'clarify' | 'cancel' }>;
 
 export type TaskStatus = 'pending' | TaskUpdate['status'];
 
@@ -24,12 +26,14 @@ export type ConversationLine = Readonly<{ speaker: '나' | 'AI'; text: string }>
 
 export type Task = Readonly<{
   id: string;
+  number: number; // 같은 세션 안에서 GPT와 화면이 공유하는 위임 번호
   delegationId: string;
   createdAt: number;
   status: TaskStatus;
   originalRequest?: string; // 위임 시점의 사용자 음성 자막
   recentConversation: readonly ConversationLine[]; // 요청 직전의 대화
   analysis?: TaskAnalysis;
+  changedBy?: TaskChange;
   instruction?: string;
   executor?: TaskExecutor;
   question?: string;
@@ -38,3 +42,8 @@ export type Task = Readonly<{
 }>;
 
 export type TaskContext = Pick<Task, 'originalRequest' | 'recentConversation'>;
+
+export type TaskReport = Pick<
+  Task,
+  'id' | 'number' | 'status' | 'changedBy' | 'analysis' | 'question' | 'result' | 'error'
+>;

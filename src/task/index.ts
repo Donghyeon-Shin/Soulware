@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Task, TaskStatus, TaskUpdate } from './types';
+import type { Task, TaskAnalysis, TaskStatus, TaskUpdate } from './types';
 
 // 현재 상태에서 이동할 수 있는 다음 상태
 const transitions: Record<TaskStatus, TaskStatus[]> = {
@@ -24,6 +24,7 @@ const transitions: Record<TaskStatus, TaskStatus[]> = {
 
 export function createTaskManager() {
   const tasks = new Map<string, Task>();
+  const analyses = new Map<string, AbortController>();
 
   function list() {
     return Array.from(tasks.values()); // 모든 작업 목록 반환
@@ -43,6 +44,7 @@ export function createTaskManager() {
     // 새 작업 생성
     const task: Task = Object.freeze({
       id: randomUUID(),
+      number: tasks.size + 1,
       delegationId, // 위임 ID
       originalRequest,
       recentConversation: Object.freeze(
@@ -79,6 +81,10 @@ export function createTaskManager() {
       ...task,
       status: change.status,
       analysis: change.status === 'analyzed' ? Object.freeze(change.analysis) : task.analysis,
+      changedBy:
+        change.status === 'cancelled' && change.changedBy
+          ? Object.freeze(change.changedBy)
+          : undefined,
       question: change.status === 'clarifying' ? change.question : undefined,
       executor: hasPlan ? change.executor : task.executor,
       instruction: hasPlan ? change.instruction : task.instruction,
@@ -86,8 +92,63 @@ export function createTaskManager() {
       error: change.status === 'failed' ? change.error : undefined,
     });
     tasks.set(id, updated);
+    if (task.status === 'analyzing') {
+      const controller = analyses.get(id);
+      analyses.delete(id);
+      if (change.status === 'cancelled') controller?.abort();
+    }
     return updated;
   }
 
-  return { create, get: (id: string) => tasks.get(id), list, update }; // 작업 관리 함수 반환
+  function startAnalysis(id: string, session: AbortSignal) {
+    if (session.aborted || tasks.get(id)?.status !== 'pending') return;
+    const task = update(id, { status: 'analyzing' });
+    if (!task) return;
+    const controller = new AbortController();
+    analyses.set(id, controller);
+    return { task, signal: AbortSignal.any([session, controller.signal]) };
+  }
+
+  // 분석 결과가 돌아온 순간의 상태로 대상 작업을 다시 확인한다.
+  function applyAnalysis(id: string, analysis: TaskAnalysis) {
+    const current = update(id, { status: 'analyzed', analysis });
+    if (!current) return;
+    const { intent, targetTaskNumber, question } = analysis;
+    if (intent === 'new' || intent === 'capability') return current;
+    if (intent === 'unknown') {
+      return update(id, {
+        status: 'clarifying',
+        question: question ?? '어떤 요청인지 다시 말해 줄래?',
+      });
+    }
+
+    const target = list().find((task) => task.number === targetTaskNumber);
+    if (!target || target.number >= current.number) {
+      return update(id, { status: 'clarifying', question: '어떤 작업을 말하는 거야?' });
+    }
+    if (intent === 'status') {
+      return update(id, {
+        status: 'completed',
+        result: `위임 #${target.number} · ${target.status}`,
+      });
+    }
+
+    // 정정·보충은 이번 위임이 기존 작업을 대체한다. 원문과 이전 승인 내역은 옮기지 않는다.
+    const changed = update(target.id, {
+      status: 'cancelled',
+      changedBy: { number: current.number, intent },
+    });
+    if (!changed) {
+      return update(id, {
+        status: 'clarifying',
+        question: `위임 #${target.number}은 이미 끝났어. 어떤 작업을 말하는 거야?`,
+      });
+    }
+    if (intent === 'cancel') {
+      return update(id, { status: 'completed', result: `위임 #${target.number} 취소 처리` });
+    }
+    return current;
+  }
+
+  return { create, get: (id: string) => tasks.get(id), list, update, startAnalysis, applyAnalysis };
 }
