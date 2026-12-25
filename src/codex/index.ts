@@ -54,49 +54,81 @@ function findWindowsCodex(root: string, signal: AbortSignal): Promise<string | u
   });
 }
 
+type CodexTask = Readonly<{ cwd: string; instruction: string }>;
+type TurnResult =
+  | { status: 'completed'; text: string; commandSucceeded: boolean }
+  | { status: 'cancelled' | 'approvalRequired' };
+type ServerResult = CodexLoginStatus | TurnResult;
+
+// 로그인 확인 버튼에서는 작업을 전달하지 않아 계정 확인 후 바로 종료한다.
 export async function checkCodexLogin(
   version: string,
   signal: AbortSignal,
 ): Promise<CodexLoginStatus> {
-  // App Server 연결 확인
-  const status = await probeLogin('codex', version, signal);
-  // Windows용 Codex 앱 실행 파일 검색
-  const root = process.env.SystemRoot;
-  if (status !== 'missing' || process.platform !== 'win32' || !root) return status;
-  if (signal.aborted) return 'failed';
-
-  const executable = await findWindowsCodex(root, signal); // system root 경로에 없으면 직접 검색
-  if (signal.aborted) return 'failed';
-  return executable ? probeLogin(executable, version, signal) : 'missing';
+  const result = await requestCodex(version, signal);
+  return typeof result === 'string' ? result : 'failed';
 }
 
-// 연결 검사만 수행. 대화 스레드나 작업을 만들지 않음
-function probeLogin(
+// 읽기 전용 작업 한 건을 실행하고, 턴이 끝난 뒤에만 최종 답을 반환한다.
+export async function runCodexTask(version: string, task: CodexTask, signal: AbortSignal) {
+  if (!isAbsolute(task.cwd) || !task.instruction.trim()) return { status: 'failed' } as const;
+  const result = await requestCodex(version, signal, task);
+  if (typeof result !== 'string') return result;
+  return { status: result === 'chatgpt' ? 'failed' : result } as const;
+}
+
+async function requestCodex(
+  version: string,
+  signal: AbortSignal,
+  task?: CodexTask,
+): Promise<ServerResult> {
+  const result = await runAppServer('codex', version, signal, task);
+  // Windows용 Codex 앱 실행 파일 검색
+  const root = process.env.SystemRoot;
+  if (result !== 'missing' || process.platform !== 'win32' || !root) return result;
+  if (signal.aborted) return { status: 'cancelled' };
+
+  const executable = await findWindowsCodex(root, signal);
+  if (signal.aborted) return { status: 'cancelled' };
+  return executable ? runAppServer(executable, version, signal, task) : 'missing';
+}
+
+function runAppServer(
   executable: string,
   version: string,
   signal: AbortSignal,
-): Promise<CodexLoginStatus> {
-  if (signal.aborted) return Promise.resolve('failed');
+  task?: CodexTask,
+): Promise<ServerResult> {
+  if (signal.aborted) return Promise.resolve({ status: 'cancelled' });
 
   return new Promise((resolve) => {
     const server = childProcess.spawn(executable, ['app-server', '--stdio'], {
-      cwd: homedir(),
+      cwd: homedir(), // 조회 대상 폴더는 thread/start에서만 지정한다.
       env: codexEnv(),
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'ignore'],
     });
+
+    // Codex thread 생성
     const lines = createInterface({ input: server.stdout });
     let waitingFor = 1;
-    let status: CodexLoginStatus | undefined;
+    let outcome: ServerResult | undefined;
+    let threadId: string | undefined;
+    let turnId: string | undefined;
+    let answer = '';
+    let commandSucceeded = false;
     let killTimer: NodeJS.Timeout | undefined;
-    const timeout = setTimeout(() => finish('timeout'), 10_000);
-    const abort = () => finish('failed');
+    let timeout = setTimeout(() => finish('timeout'), 10_000);
+    const abort = () => finish({ status: 'cancelled' });
 
-    // 연결 결과 반환
-    function finish(result: CodexLoginStatus) {
-      if (status) return;
-      status = result;
+    // thread 결과
+    function finish(result: ServerResult) {
+      if (outcome) return;
+      outcome = result;
       clearTimeout(timeout);
+      if (turnId && !server.stdin.destroyed) {
+        send({ id: 5, method: 'turn/interrupt', params: { threadId, turnId } });
+      }
       // 표준 입력을 닫으면 App Server가 스스로 종료
       server.stdin.end();
       killTimer = setTimeout(() => server.kill(), 1_000);
@@ -106,41 +138,128 @@ function probeLogin(
       clearTimeout(timeout);
       clearTimeout(killTimer);
       signal.removeEventListener('abort', abort);
-      resolve(status ?? 'failed');
+      resolve(outcome ?? 'failed');
     });
     signal.addEventListener('abort', abort, { once: true });
     server.on('error', (error: NodeJS.ErrnoException) => {
       finish(error.code === 'ENOENT' ? 'missing' : 'failed');
     });
-    server.stdin.on('error', abort);
-    lines.on('error', abort);
+    server.stdin.on('error', () => finish('failed'));
+    lines.on('error', () => finish('failed'));
 
     function send(message: object) {
       server.stdin.write(JSON.stringify(message) + '\n');
     }
 
-    lines.on('line', (line) => {
-      if (status) return;
-      try {
-        const message = JSON.parse(line);
-        // 알림은 건너뛰고, 승인 등 서버가 보낸 요청에는 응답하지 않고 종료
-        if (message.method) {
-          if (message.id != null) finish('failed');
-          return;
+    function handleMessage(line: string) {
+      const { id, method, params, result, error } = JSON.parse(line);
+      // 서버가 보낸 승인 요청은 UI가 연결될 때까지 실행을 중단
+      if (method && id != null) {
+        const approval = method.endsWith('/requestApproval');
+        return finish(task && approval ? { status: 'approvalRequired' } : 'failed');
+      }
+      // 작업 알림은 현재 스레드와 턴에 속한 것만 반영
+      if (method) {
+        if (!turnId || params?.threadId !== threadId) return;
+        if (method === 'item/completed' && params.turnId === turnId) {
+          const { item } = params;
+          if (
+            item.type === 'commandExecution' &&
+            item.status === 'completed' &&
+            item.exitCode === 0
+          ) {
+            commandSucceeded = true;
+          }
+          // 일부 모델은 phase를 생략. 중간 설명과 부분 응답은 제외
+          if (
+            item.type === 'agentMessage' &&
+            (item.phase === 'final_answer' || item.phase == null)
+          ) {
+            answer = item.text.trim();
+          }
         }
-        if (message.id !== waitingFor || message.error || !message.result) return finish('failed');
-        if (waitingFor === 1) {
-          if (typeof message.result.userAgent !== 'string') return finish('failed');
-          waitingFor = 2;
-          send({ method: 'initialized', params: {} });
-          send({ id: 2, method: 'account/read', params: { refreshToken: false } });
-          return;
+        if (method === 'turn/completed' && params.turn.id === turnId) {
+          turnId = undefined;
+          if (params.turn.status === 'interrupted') return finish({ status: 'cancelled' });
+          if (params.turn.status !== 'completed' || !answer) return finish('failed');
+          finish({ status: 'completed', text: answer, commandSucceeded });
         }
+        return;
+      }
+
+      // 요청에 대한 응답은 초기화 → 계정 확인 → 스레드 생성 → 작업 시작 순서
+      if (turnId || id !== waitingFor || error || !result) return finish('failed');
+      if (waitingFor === 1) {
+        if (typeof result.userAgent !== 'string') return finish('failed');
+        waitingFor = 2;
+        send({ method: 'initialized', params: {} });
+        send({ id: 2, method: 'account/read', params: { refreshToken: false } });
+        return;
+      }
+      if (waitingFor === 2) {
         // 이메일, 요금제 등 계정 정보는 저장하거나 Renderer에 보내지 않음
-        const { account } = message.result;
+        const { account } = result;
         if (account === null) return finish('signedOut');
         if (typeof account?.type !== 'string') return finish('failed');
-        finish(account.type === 'chatgpt' ? 'chatgpt' : 'otherAuth');
+        if (account.type !== 'chatgpt') return finish('otherAuth');
+        if (!task) return finish('chatgpt');
+
+        waitingFor = 3;
+        clearTimeout(timeout);
+        timeout = setTimeout(() => finish('timeout'), 90_000);
+        send({
+          id: 3,
+          method: 'thread/start',
+          params: {
+            cwd: task.cwd,
+            ephemeral: true,
+            modelProvider: 'openai',
+            sandbox: 'read-only',
+            approvalPolicy: 'on-request',
+            approvalsReviewer: 'user',
+            config: { web_search: 'disabled' },
+          },
+        });
+        return;
+      }
+      if (waitingFor === 3) {
+        const { thread, sandbox, approvalPolicy, approvalsReviewer } = result;
+        if (
+          !task ||
+          typeof thread?.id !== 'string' ||
+          !thread.id ||
+          thread.ephemeral !== true ||
+          sandbox?.type !== 'readOnly' ||
+          sandbox.networkAccess !== false ||
+          approvalPolicy !== 'on-request' ||
+          approvalsReviewer !== 'user'
+        ) {
+          return finish('failed');
+        }
+        threadId = thread.id;
+        waitingFor = 4;
+        send({
+          id: 4,
+          method: 'turn/start',
+          params: {
+            threadId,
+            effort: 'low',
+            input: [{ type: 'text', text: task.instruction, text_elements: [] }],
+          },
+        });
+        return;
+      }
+      const { turn } = result;
+      if (typeof turn?.id !== 'string' || !turn.id || turn.status !== 'inProgress') {
+        return finish('failed');
+      }
+      turnId = turn.id;
+    }
+
+    lines.on('line', (line) => {
+      if (outcome) return;
+      try {
+        handleMessage(line);
       } catch {
         finish('failed');
       }
