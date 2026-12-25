@@ -1,17 +1,42 @@
 {
+  "name": "soulware",
+  "version": "0.1.0",
+  "private": true,
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "check": "tsc --noEmit",
+    "format": "prettier --write app src electron.vite.config.ts",
+    "format:check": "prettier --check app src electron.vite.config.ts",
+    "build": "npm run check && electron-vite build",
+    "start": "electron-vite preview"
+  },
   "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^26.6.12",
+    "@types/react": "^19.2.7",
+    "@types/react-dom": "^19.2.3",
     "@types/three": "^0.188.0",
+    "@vitejs/plugin-react": "^6.0.0",
     "electron": "^45.8.2",
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
+    "prettier": "3.7.4",
+    "tailwindcss": "^4.3.5",
     "typescript": "^7.1.2",
     "vite": "^8.4.6"
   },
   "dependencies": {
     "@pixiv/three-vrm": "^3.7.0",
+    "@radix-ui/react-slot": "^1.2.4",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
     "koffi": "^3.5.1",
+    "lucide-react": "^0.562.0",
     "openai": "^7.82.1",
+    "react": "^19.2.3",
+    "react-dom": "^19.2.3",
+    "tailwind-merge": "^3.4.0",
     "three": "^0.188.0"
   }
 }

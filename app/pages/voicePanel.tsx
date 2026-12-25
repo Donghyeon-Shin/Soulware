@@ -1,0 +1,73 @@
+import { useState } from 'react';
+import { Mic, Square } from 'lucide-react';
+import { Button } from '~/components/ui/button';
+import Orb from '~/components/ui/orb';
+
+export default function VoicePanel() {
+  const [mode, setMode] = useState<'데모' | '라이브'>('데모');
+  const [running, setRunning] = useState(false);
+
+  return (
+    <main className='grid min-h-0 grid-rows-[34px_1fr_54px] px-6.5 pt-5 pb-6 [@media(max-height:670px)]:pt-3 [@media(max-height:670px)]:pb-4'>
+      <div className='flex items-center justify-between'>
+        <div
+          className='flex rounded-lg border border-border bg-muted/30 p-1'
+          role='group'
+          aria-label='대화 모드'
+        >
+          <button
+            id='demo'
+            className='mode-button'
+            disabled={running}
+            aria-pressed={mode === '데모'}
+            onClick={() => setMode('데모')}
+          >
+            데모
+          </button>
+          <button
+            id='live'
+            className='mode-button'
+            disabled={running}
+            aria-pressed={mode === '라이브'}
+            onClick={() => setMode('라이브')}
+          >
+            라이브
+          </button>
+        </div>
+        <div className='flex items-center gap-2.5 font-mono tracking-[0.6px] text-muted-foreground'>
+          <i
+            className='size-1.75 rounded-full bg-muted-foreground/60 data-[running=true]:bg-primary'
+            data-running={running}
+          />
+          <span id='elapsed'>00:00</span>
+        </div>
+      </div>
+
+      <section
+        className='grid min-h-0 grid-rows-[1fr_auto_20px] text-center gap-2'
+        aria-label='음성 상태'
+      >
+        <Orb />
+        <div className='flex flex-col items-center gap-2'>
+          <h1 id='state' className='text-2xl font-extrabold tracking-[-1.3px]' aria-live='polite'>
+            {running ? '듣고 있어요' : '대화 대기 중'}
+          </h1>
+          <p id='detail' className='text-sm tracking-[-0.35px] break-keep text-muted-foreground'>
+            화면 미리보기 · 마이크와 API를 사용하지 않아요.
+          </p>
+        </div>
+      </section>
+
+      <Button
+        id='toggle'
+        variant={running ? 'destructive' : 'default'}
+        aria-pressed={running}
+        onClick={() => setRunning(!running)}
+        className='h-full w-full max-w-115 justify-self-center gap-2.5 rounded-xl text-base font-bold active:scale-99'
+      >
+        {running ? <Square className='size-5 fill-current' /> : <Mic className='size-5' />}
+        <span id='action'>{running ? '대화 종료' : `${mode} 시작`}</span>
+      </Button>
+    </main>
+  );
+}
