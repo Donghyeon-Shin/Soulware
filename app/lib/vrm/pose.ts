@@ -92,10 +92,16 @@ export function createPoseController(vrm: VRM) {
     }
     // 눈 깜빡임과 말하기는 자세를 바꿔도 이어지도록 설정
     updateFace?.(state, elapsedMs, delta, thinkingFrown(thinkingProgress));
+    // 머리카락과 장식이 방금 적용한 자세를 따라 흔들리도록 계산
+    vrm.springBoneManager?.update(delta);
   }
 
   // Viewer가 눈높이를 측정하기 전에 기본 자세를 적용
   applyBody(0, 0, 0);
+  // 모델을 정면으로 돌리고 팔을 내린 위치에서 물리를 시작
+  vrm.scene.updateMatrixWorld(true);
+  vrm.springBoneManager?.reset();
+
   return {
     update,
     keyboard,
