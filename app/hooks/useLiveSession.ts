@@ -10,6 +10,7 @@ export function useLiveSession(
   stream: MediaStream | null,
   stopMicrophone: (message?: string) => void,
   onTranscript: (part: TranscriptLine) => void,
+  onEvent: (message: string) => void,
 ) {
   const [status, setStatus] = useState<Status>('connecting');
   const stopSession = useRef<(() => void) | null>(null);
@@ -30,6 +31,7 @@ export function useLiveSession(
     peer.addTrack(track, stream);
     const events = peer.createDataChannel('oai-events'); // 데이터 통신 채널
     const expressions = createExpressionTracker();
+    const delegationIds = new Set<string>();
     let playback: ReturnType<typeof playResponse> | undefined;
     let requestPending = false;
     let sessionStart = 0;
@@ -128,6 +130,19 @@ export function useLiveSession(
         expressions.remember(event.event_id, event.type);
         if (part.speaker === 'AI') playback?.addTranscript(part);
         onTranscript(part);
+      } else if (event?.type === 'session.delegation.created') {
+        // 앱으로 온 위임만 세션별로 한 번씩 표시. 아직 작업은 실행하지 않음
+        if (!sessionStart || !track.enabled) return;
+        const { id, target } = event.delegation ?? {};
+        if (target !== 'client' || typeof id !== 'string' || !id || delegationIds.has(id)) return;
+        delegationIds.add(id);
+        const offsetMs = Number.isFinite(event.offset_ms)
+          ? event.offset_ms
+          : Date.now() - sessionStart;
+        // 작업 위임 요청 표시
+        onEvent(
+          `작업 위임 요청 #${delegationIds.size} · 연결 후 ${(offsetMs / 1000).toFixed(1)}초 · 미실행`,
+        );
       } else if (event?.type === 'decision.event') {
         if (!sessionStart || !track.enabled) return;
         const expression = expressions.read(event); // 표정 분석
@@ -177,7 +192,7 @@ export function useLiveSession(
     };
     void peer.setLocalDescription().catch(disconnected);
     return dispose;
-  }, [stream, stopMicrophone, onTranscript]);
+  }, [stream, stopMicrophone, onTranscript, onEvent]);
 
   function stop() {
     // 연결 중에는 종료 콜백 등록을 기다리지 않고 스트림을 비워 위의 정리 함수를 실행한다.

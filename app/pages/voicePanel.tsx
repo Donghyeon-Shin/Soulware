@@ -24,7 +24,7 @@ export default function VoicePanel({ onEvent, onTranscript }: VoicePanelProps) {
   const toggleButton = useRef<HTMLButtonElement>(null);
   const mic = useMicrophone();
   // GPT-Live 세션
-  const session = useLiveSession(mic.stream, mic.stop, onTranscript);
+  const session = useLiveSession(mic.stream, mic.stop, onTranscript, onEvent);
   const live = mode === '라이브';
   const running = live ? Boolean(mic.stream) : demoRunning;
   const busy = running || mic.pending;
