@@ -14,7 +14,7 @@ function breathAt(elapsedMs: number) {
 }
 
 // 기본 자세
-function applyIdlePose(vrm: VRM, elapsedMs = 0) {
+function applyIdlePose(vrm: VRM, headTurn: THREE.Vector2, elapsedMs = 0) {
   const bones = vrm.humanoid.normalizedHumanBones;
   const breath = breathAt(elapsedMs);
   const lift = 2 * breath;
@@ -23,9 +23,13 @@ function applyIdlePose(vrm: VRM, elapsedMs = 0) {
   const elbow = THREE.MathUtils.degToRad(12);
   const wrist = THREE.MathUtils.degToRad(16);
 
-  // 가슴이 움직이면 머리는 조금 늦게 따라오며 시선을 유지
+  // 호흡으로 인한 움직임에 고개를 돌리는 각도를 더한다.
   if (bones.chest) bones.chest.node.rotation.x = THREE.MathUtils.degToRad(-1.2 * breath);
-  bones.head.node.rotation.x = THREE.MathUtils.degToRad(0.8 * breathAt(elapsedMs - 180));
+  const nod = 0.8 * breathAt(elapsedMs - 180);
+
+  // 고개 돌리는 각도
+  bones.head.node.rotation.x = THREE.MathUtils.degToRad(nod - headTurn.y * 7);
+  bones.head.node.rotation.y = THREE.MathUtils.degToRad(headTurn.x * 13);
 
   // 어깨가 올라갈 때 위팔 각도를 보정해 손이 옆으로 벌어지지 않게 함
   bones.leftShoulder?.node.rotation.set(0, 0, shoulder);
@@ -103,7 +107,23 @@ function VrmViewer() {
       const modelHeight = bounds.max.y - bounds.min.y;
       // 손동작을 위해 처음 T 자세에서 양팔을 펼친 폭의 90% 기준으로 잡음
       const gestureWidth = (bounds.max.x - bounds.min.x) * 0.9;
-      applyIdlePose(vrm);
+
+      const target = new THREE.Vector2();
+      const eyes = new THREE.Vector2();
+      const headTurn = new THREE.Vector2();
+      applyIdlePose(vrm, headTurn);
+
+      // 정면을 볼 때의 눈높이를 기준으로 커서 방향을 계산
+      const eyeY = vrm.humanoid.getRawBoneNode('leftEye')?.getWorldPosition(new THREE.Vector3()).y;
+      let eyeLevel = 0.5;
+      function updateGazeTarget() {
+        const cursor = window.vrmCursor.getPosition();
+        if (!cursor) return;
+        const { x, y } = cursor;
+        const range = y < eyeLevel ? eyeLevel : 1 - eyeLevel;
+        // 창 밖에서도 거리에 따라 조금씩 더 돌아가되 최대 각도를 넘지 않게 설정
+        target.set(Math.tanh(x * 2 - 1), Math.tanh((y - eyeLevel) / range));
+      }
 
       const camera = new THREE.OrthographicCamera();
       camera.position.set(center.x, bounds.max.y, center.z + 3);
@@ -119,6 +139,7 @@ function VrmViewer() {
           modelHeight * 0.4,
         );
         camera.top = portraitHeight * 0.04;
+        if (eyeY !== undefined) eyeLevel = (bounds.max.y + camera.top - eyeY) / portraitHeight;
         camera.bottom = camera.top - portraitHeight;
         camera.right = (portraitHeight * aspect) / 2;
         camera.left = -camera.right;
@@ -127,16 +148,28 @@ function VrmViewer() {
         render();
       }
 
-      // 호흡과 눈 깜빡임을 같은 프레임에 반영하고 초당 최대 30번만 그린다.
+      // 호흡, 시선, 깜빡임을 같은 프레임에 반영하고 초당 최대 30번만 그린다.
       const updateBlink = createBlinkUpdater(vrm);
       const start = performance.now();
       let lastFrame = start;
       function animate(now: number) {
         frame = requestAnimationFrame(animate);
         if (now - lastFrame < 1000 / 30) return;
+        const delta = Math.min((now - lastFrame) / 1000, 0.1);
         lastFrame = now;
         const elapsed = now - start;
-        applyIdlePose(vrm, elapsed);
+
+        // 눈이 먼저 움직이고 고개는 천천히 따라온다.
+        updateGazeTarget();
+        eyes.lerp(target, 1 - Math.exp(-18 * delta));
+        headTurn.lerp(target, 1 - Math.exp(-5 * delta));
+        applyIdlePose(vrm, headTurn, elapsed);
+        if (vrm.lookAt) {
+          // 마누카는 시선 입력 90도를 실제 눈 회전 10도로 변환한다.
+          vrm.lookAt.yaw = eyes.x * 80;
+          vrm.lookAt.pitch = eyes.y * 55;
+          vrm.lookAt.update(delta);
+        }
         updateBlink?.(elapsed);
         render();
       }

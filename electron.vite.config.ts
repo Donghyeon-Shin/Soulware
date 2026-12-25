@@ -11,7 +11,13 @@ export default defineConfig({
       },
     },
   },
-  preload: {},
+  preload: {
+    build: {
+      rolldownOptions: {
+        input: { index: resolve('src/preload/index.ts'), vrm: resolve('src/preload/vrm.ts') },
+      },
+    },
+  },
   renderer: {
     root: 'app',
     resolve: { alias: { '~': resolve(__dirname, 'app') } },

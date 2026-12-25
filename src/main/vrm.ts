@@ -1,4 +1,4 @@
-import { app, BrowserWindow, net, protocol } from 'electron';
+import { app, BrowserWindow, net, protocol, screen } from 'electron';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -8,6 +8,30 @@ protocol.registerSchemesAsPrivileged([
     privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
   },
 ]);
+
+function trackCursor(win: BrowserWindow, pageURL: string) {
+  let last: Electron.Point | undefined;
+  win.webContents.on('did-finish-load', () => {
+    last = undefined;
+  });
+
+  const timer = setInterval(() => {
+    if (!win.isVisible() || win.isMinimized() || win.webContents.getURL() !== pageURL) return;
+
+    // 커서와 창 모두 같은 단위(DIP)다. 창 밖에서는 0보다 작거나 1보다 커진다.
+    const cursor = screen.getCursorScreenPoint();
+    const bounds = win.getContentBounds();
+    if (!bounds.width || !bounds.height) return;
+    const x = (cursor.x - bounds.x) / bounds.width;
+    const y = (cursor.y - bounds.y) / bounds.height;
+    if (last?.x === x && last.y === y) return;
+
+    last = { x, y };
+    win.webContents.send('vrm:cursor', last);
+  }, 1000 / 30);
+
+  win.once('closed', () => clearInterval(timer));
+}
 
 app.whenReady().then(() => {
   const devURL = process.env.ELECTRON_RENDERER_URL;
@@ -36,9 +60,15 @@ app.whenReady().then(() => {
     useContentSize: true,
     backgroundColor: '#111618',
     autoHideMenuBar: true,
+    webPreferences: {
+      preload: join(__dirname, '../preload/vrm.js'),
+      sandbox: true,
+      contextIsolation: true,
+    },
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event) => event.preventDefault());
+  trackCursor(win, page.href);
   win.loadURL(page.href);
 });
 
