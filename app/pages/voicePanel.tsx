@@ -5,13 +5,18 @@ import MicrophoneLevel from '~/components/ui/microphoneLevel';
 import Orb from '~/components/ui/orb';
 import { useLiveSession } from '~/hooks/useLiveSession';
 import { useMicrophone } from '~/hooks/useMicrophone';
+import type { TranscriptLine } from '~/lib/transcript';
 
-export default function VoicePanel() {
+type VoicePanelProps = {
+  onTranscript: (part: TranscriptLine) => void;
+};
+
+export default function VoicePanel({ onTranscript }: VoicePanelProps) {
   const [mode, setMode] = useState<'데모' | '라이브'>('데모');
   const [demoRunning, setDemoRunning] = useState(false);
   const mic = useMicrophone();
   // GPT-Live 세션
-  const session = useLiveSession(mic.stream, mic.stop);
+  const session = useLiveSession(mic.stream, mic.stop, onTranscript);
   const live = mode === '라이브';
   const running = live ? Boolean(mic.stream) : demoRunning;
   const busy = running || mic.pending;

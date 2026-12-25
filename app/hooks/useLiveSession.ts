@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { TranscriptLine } from '~/lib/transcript';
 
 type Status = 'connecting' | 'connected' | 'closing';
 
@@ -6,6 +7,7 @@ type Status = 'connecting' | 'connected' | 'closing';
 export function useLiveSession(
   stream: MediaStream | null,
   stopMicrophone: (message?: string) => void,
+  onTranscript: (part: TranscriptLine) => void,
 ) {
   const [status, setStatus] = useState<Status>('connecting');
   const stopSession = useRef<(() => void) | null>(null);
@@ -27,7 +29,7 @@ export function useLiveSession(
     const events = peer.createDataChannel('oai-events'); // 데이터 통신 채널
     const audio = new Audio();
     let requestPending = false;
-    let started = false;
+    let sessionStart = 0;
     let disposed = false;
     let timeout = window.setTimeout(() => finish('음성 연결 시간이 초과됐어요.'), 25_000);
     let disconnectTimeout: number | undefined;
@@ -77,10 +79,10 @@ export function useLiveSession(
     }
 
     stopSession.current = () => {
-      if (!started || events.readyState !== 'open') return finish();
+      if (!sessionStart || events.readyState !== 'open') return finish();
 
-      // 서버의 종료 확인을 기다리는 동안에도 송신과 재생은 즉시 멈춘다.
-      track.enabled = false;
+      // 서버의 종료 확인을 기다리는 동안에도 송신과 재생은 즉시 멈춤
+      track.enabled = false; // 마이크 끄기
       stopPlayback();
       setStatus('closing');
       try {
@@ -99,12 +101,25 @@ export function useLiveSession(
       } catch {
         return finish('GPT-Live 응답을 읽을 수 없어요.');
       }
-      if (event?.type === 'session.started' && !started) {
+      if (event?.type === 'session.started' && !sessionStart) {
         window.clearTimeout(timeout);
-        started = true;
+        sessionStart = Date.now();
         setStatus('connected');
+      } else if (
+        event?.type === 'session.input_transcript.delta' ||
+        event?.type === 'session.output_transcript.delta'
+      ) {
+        if (!sessionStart || typeof event.delta !== 'string' || !event.delta) return;
+        const startMs = event.start_ms ?? Date.now() - sessionStart;
+        onTranscript({
+          speaker: event.type === 'session.input_transcript.delta' ? '나' : 'AI',
+          text: event.delta,
+          sessionStart,
+          startMs,
+          endMs: event.end_ms ?? startMs,
+        });
       } else if (event?.type === 'session.closed') {
-        if (!started) return finish('연결이 완료되기 전에 서버가 세션을 종료했어요.');
+        if (!sessionStart) return finish('연결이 완료되기 전에 서버가 세션을 종료했어요.');
         if (event.reason === 'close_requested') return finish();
         if (event.reason === 'connection_lost') return disconnected();
         finish('서버가 GPT-Live 세션을 종료했어요.');
@@ -148,7 +163,7 @@ export function useLiveSession(
     };
     void peer.setLocalDescription().catch(disconnected);
     return dispose;
-  }, [stream, stopMicrophone]);
+  }, [stream, stopMicrophone, onTranscript]);
 
   function stop() {
     // 연결 중에는 종료 콜백 등록을 기다리지 않고 스트림을 비워 위의 정리 함수를 실행한다.
