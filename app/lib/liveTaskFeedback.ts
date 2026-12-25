@@ -27,7 +27,8 @@ export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: s
   const pending = new Map<string, { questionId?: string; label: string; closed: boolean }>();
   let lastQuestion: { id: string; startMs: number } | undefined;
   const delegations = new Map<string, string>();
-  const results: { delegationId: string; number: number; content: string }[] = [];
+  const results: { delegationId: string; number: number; content: string; questionId?: string }[] =
+    [];
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   // 실행이 분석 응답보다 먼저 끝날 수 있으므로 분석을 요청하기 전에 연결
@@ -37,23 +38,42 @@ export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: s
 
   function onTaskUpdate(task: TaskReport) {
     const delegationId = delegations.get(task.id);
-    if (!delegationId || task.status === 'running' || task.status === 'awaitingApproval') return;
+    if (
+      !delegationId ||
+      task.status === 'queued' ||
+      task.status === 'running' ||
+      task.status === 'awaitingApproval'
+    )
+      return;
     delegations.delete(task.id);
     if (task.selectedExecutor !== 'codex' || task.changedBy) return;
-    const content = codexSummary(task);
+    // Codex의 확인 질문도 같은 위임 ID로 보내야 짧은 대답을 원래 작업에 연결할 수 있다.
+    const question = task.status === 'clarifying' ? task.question : undefined;
+    const content = question ?? codexSummary(task);
     if (!content) return;
-    results.push({ delegationId, number: task.number, content });
+    results.push({
+      delegationId,
+      number: task.number,
+      content,
+      questionId: question ? task.id : undefined,
+    });
     waitForPause();
   }
 
-  // 두 화자의 자막이 이어지는 동안에는 결과 안내만 잠시 미룸
+  // 두 화자의 자막이 이어지는 동안에는 Codex 결과와 질문을 잠시 미룸
   function waitForPause() {
     if (!results.length) return;
     clearTimeout(timer);
     timer = setTimeout(() => {
       const result = results.shift();
       if (!result) return;
-      append(result.delegationId, result.content, `작업 위임 #${result.number} · 결과 안내 전달`);
+      const kind = result.questionId ? '확인 질문' : '결과 안내';
+      append(
+        result.delegationId,
+        result.content,
+        `작업 위임 #${result.number} · ${kind} 전달`,
+        result.questionId,
+      );
       waitForPause();
     }, 650);
   }
@@ -70,7 +90,8 @@ export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: s
       delegations.delete(previous.id);
       closeQuestion(previous.id);
     }
-    onTaskUpdate(task); // 다른 작업이 실행 중이면 분석 응답에서 바로 실패할 수 있음
+    onTaskUpdate(task); // 실행 준비 중 발생한 오류도 같은 경로로 안내한다.
+    if (task.selectedExecutor === 'codex') return;
 
     // 정정이나 보충으로 대체된 작업도 cancelled 상태이므로 변경 사유까지 확인
     const cancelled =
@@ -96,7 +117,7 @@ export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: s
       type: 'session.commentary.append', // GPT-Live 결과 이벤트 append
       event_id: eventId,
       delegation_id: delegationId,
-      content,
+      content: questionId ? `확인 질문\n${content}` : content, // Codex 확인 질문은 별도로 표시
     };
     try {
       channel.send(JSON.stringify(event));
@@ -118,7 +139,7 @@ export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: s
     if (event.type === 'error') {
       log(`${feedback.label} 실패`);
     } else {
-      // 확인 질문만 새 답변을 기다린다.
+      // 확인 질문만 새 답변을 기다림
       if (feedback.questionId && (!lastQuestion || event.start_ms >= lastQuestion.startMs)) {
         lastQuestion = { id: feedback.questionId, startMs: event.start_ms };
       }
@@ -128,6 +149,8 @@ export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: s
   }
 
   function closeQuestion(taskId: string) {
+    const queued = results.findIndex((item) => item.questionId === taskId);
+    if (queued >= 0) results.splice(queued, 1);
     if (lastQuestion?.id === taskId) lastQuestion = undefined;
     for (const feedback of pending.values()) {
       if (feedback.questionId === taskId) feedback.closed = true;

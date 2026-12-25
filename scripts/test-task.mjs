@@ -153,6 +153,10 @@ function decide(manager, request, intent, targetTaskNumber, question = null, ans
 }
 
 // Codex 실행과 승인창도 모의 함수로 대체한다.
+function codexResponse(result, question = null) {
+  return { status: 'completed', text: JSON.stringify({ result, question }) };
+}
+
 function codexSession() {
   const session = new AbortController();
   const reports = [];
@@ -224,11 +228,7 @@ test('분석한 Codex 요청을 한 번 실행하고 같은 위임에 최종 답
   };
   const client = { responses: { create: () => response(analysis) } };
   const analyzed = await analyzeTask(client, manager, task.id, options.signal);
-  const run = t.mock.fn(async () => ({
-    status: 'completed',
-    text: 'PDF 2개',
-    commandSucceeded: true,
-  }));
+  const run = t.mock.fn(async () => codexResponse('PDF 2개'));
   const running = startCodexTask(manager, analyzed, options, run);
   assert.equal(running.status, 'running');
   assert.equal(running.instruction, plan.instruction);
@@ -265,27 +265,139 @@ test('가능 여부, 확인 질문, 다른 도구는 Codex를 실행하지 않�
   assert.equal(run.mock.callCount(), 0);
 });
 
-test('승인을 기다리는 동안 다른 실행을 막고 답변 후 같은 작업을 이어 간다', async () => {
+test('승인 대기 두 건은 각각 실행 자리를 유지하고 자기 창의 응답만 받는다', async () => {
   const { manager, options, reports } = codexSession();
-  const task = decide(manager, '프로젝트 파일 확인', 'new', null);
-  const approval = Promise.withResolvers();
+  const approvals = [Promise.withResolvers(), Promise.withResolvers()];
+  const ask = ({ taskNumber }) => approvals[taskNumber - 1].promise;
   const run = async (_, input, signal) => {
     assert.equal(input.cwd, options.cwd);
     const decision = await input.askApproval({ kind: 'command', details: '조회' }, signal);
-    return { status: 'completed', text: decision };
+    return codexResponse(decision);
   };
-  startCodexTask(manager, task, options, run, () => approval.promise);
-  assert.equal(taskLabel(reports[0]), 'Codex 승인 대기 중');
+  const first = decide(manager, '프로젝트 파일 확인', 'new', null);
   const second = decide(manager, '문서 목록 확인', 'new', null);
-  assert.equal(startCodexTask(manager, second, options, run).status, 'failed');
-  assert.equal(manager.get(task.id).status, 'awaitingApproval');
-  approval.resolve('accept');
+  const third = decide(manager, '그림 목록 확인', 'new', null);
+  startCodexTask(manager, first, options, run, ask);
+  startCodexTask(manager, second, options, run, ask);
+  const queued = startCodexTask(manager, third, options, async () => codexResponse('그림 3개'));
+  assert.equal(taskLabel(codexReport(queued)), 'Codex 실행 대기 중');
+  assert.deepEqual(reports.map(taskLabel), ['Codex 승인 대기 중', 'Codex 승인 대기 중']);
+  assert.equal(
+    decide(manager, '진행 상황', 'status', null).result,
+    '승인 대기 중 2건 · 실행 대기 중 1건',
+  );
+  assert.equal(decide(manager, '3번 상태', 'status', 3).result, '위임 #3 · 실행 대기 중');
+  approvals[1].resolve('decline');
   await new Promise(setImmediate);
-  assert.deepEqual(reports.map(taskLabel), [
-    'Codex 승인 대기 중',
+  assert.equal(manager.get(first.id).status, 'awaitingApproval');
+  assert.equal(manager.get(second.id).result, 'decline');
+  assert.equal(manager.get(third.id).result, '그림 3개');
+  approvals[0].resolve('accept');
+  await new Promise(setImmediate);
+  assert.equal(manager.get(first.id).result, 'accept');
+});
+
+function queuedSession() {
+  const session = codexSession();
+  const starts = [];
+  function submit(task) {
+    const end = Promise.withResolvers();
+    const state = startCodexTask(session.manager, task, session.options, () => {
+      starts.push(task.number);
+      return end.promise;
+    });
+    return { ...state, end };
+  }
+  const tasks = ['A', 'B', 'C', 'D'].map((name) =>
+    submit(decide(session.manager, name, 'new', null)),
+  );
+  return { ...session, tasks, starts, submit };
+}
+
+test('두 건씩 실행하고 먼저 빈 자리부터 대기 순서대로 시작해 원래 위임으로 결과를 전한다', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const {
+    tasks: [a, b, c, d],
+    starts,
+    reports,
+    manager,
+  } = queuedSession();
+  const { feedback, sent } = mockFeedback();
+  feedback.trackTask(c.id, c.delegationId);
+  feedback.send(c.delegationId, [codexReport(c)]);
+  assert.deepEqual(starts, [1, 2]);
+  assert.equal(d.status, 'queued');
+  assert.equal(decide(manager, '상태', 'status', null).result, '실행 중 2건 · 실행 대기 중 2건');
+  b.end.resolve(codexResponse('B 완료'));
+  await new Promise(setImmediate);
+  assert.deepEqual(starts, [1, 2, 3]);
+  assert.equal(manager.get(d.id).status, 'queued');
+  a.end.reject(new Error('실행 실패'));
+  await new Promise(setImmediate);
+  assert.deepEqual(starts, [1, 2, 3, 4]);
+  assert.equal(manager.get(a.id).status, 'failed');
+  c.end.resolve(codexResponse('C 완료'));
+  d.end.resolve(codexResponse('D 완료'));
+  await new Promise(setImmediate);
+  for (const report of reports) feedback.onTaskUpdate(report);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(reports.filter((r) => r.id === c.id).map(taskLabel), [
     'Codex 실행 중',
-    'Codex 완료 · accept',
+    'Codex 완료 · C 완료',
   ]);
+  assert.deepEqual(
+    sent.map((event) => event.delegation_id),
+    [c.delegationId],
+  );
+});
+
+test('대기 중 취소·정정된 요청은 건너뛰고 실행 중 취소는 서버 종료까지 기다린다', async () => {
+  const {
+    tasks: [a, b, c, d],
+    manager,
+    submit,
+    starts,
+  } = queuedSession();
+  decide(manager, 'C 취소', 'cancel', c.number);
+  const replacement = submit(decide(manager, 'D 대신 E', 'correct', d.number));
+  decide(manager, 'A 취소', 'cancel', a.number);
+  assert.equal(replacement.status, 'queued');
+  assert.deepEqual(starts, [1, 2]);
+  a.end.resolve(codexResponse('늦은 응답'));
+  await new Promise(setImmediate);
+  assert.deepEqual(starts, [1, 2, replacement.number]);
+  for (const task of [a, c, d]) assert.equal(manager.get(task.id).status, 'cancelled');
+  b.end.resolve({ status: 'cancelled' });
+  replacement.end.resolve(codexResponse('E 완료'));
+  await new Promise(setImmediate);
+});
+
+test('라이브 종료 시 대기열을 비우고 재연결해도 종료 중인 서버를 포함해 두 개만 실행한다', async () => {
+  const {
+    tasks: [a, b, c, d],
+    session,
+    reports,
+    starts,
+  } = queuedSession();
+  session.abort();
+  assert.deepEqual(
+    reports.map(({ id, status }) => [id, status]),
+    [
+      [c.id, 'cancelled'],
+      [d.id, 'cancelled'],
+    ],
+  );
+  const next = codexSession();
+  const task = decide(next.manager, '새 세션 작업', 'new', null);
+  const queued = startCodexTask(next.manager, task, next.options, async () =>
+    codexResponse('새 결과'),
+  );
+  assert.equal(queued.status, 'queued');
+  a.end.resolve({ status: 'cancelled' });
+  b.end.resolve({ status: 'cancelled' });
+  await new Promise(setImmediate);
+  assert.deepEqual(starts, [1, 2]);
+  assert.equal(next.manager.get(task.id).result, '새 결과');
 });
 
 test('세션 종료나 대체 후 도착한 Codex 응답은 완료로 기록하지 않는다', async () => {
@@ -301,7 +413,7 @@ test('세션 종료나 대체 후 도착한 Codex 응답은 완료로 기록하�
     if (disconnect) session.abort();
     else decide(manager, '다른 문서 확인', 'correct', task.number);
     assert.equal(worker.aborted, true);
-    pending.resolve({ status: 'completed', text: '늦은 응답' });
+    pending.resolve(codexResponse('늦은 응답'));
     await Promise.resolve();
     assert.equal(manager.get(task.id).status, 'cancelled');
     assert.equal(manager.get(task.id).result, undefined);
@@ -351,7 +463,67 @@ test('조건을 보충할 때 기존 승인과 실행 계획을 승계하지 않
   assert.equal(next.analysis.targetTaskNumber, first.number);
 });
 
-test('상태와 가능 여부는 조회만 하고 대상이 모호하거나 종료됐으면 재확인을 기다린다', () => {
+test('끝난 조회의 폴더명을 정정하면 다른 작업과 이전 결과를 유지하고 새 번호로 실행한다', async (t) => {
+  const { manager, options } = codexSession();
+  const first = decide(manager, '바탕화면 A 폴더에 PDF가 있어?', 'new', null);
+  manager.startExecution(first.id, options.signal);
+  const original = manager.update(first.id, { status: 'completed', result: 'A 폴더를 못 찾았어.' });
+  const other = decide(manager, '영상 개수 확인', 'new', null);
+  manager.startExecution(other.id, options.signal);
+  const video = manager.update(other.id, { status: 'completed', result: '영상 3개' });
+
+  const task = manager.create('fix', 'A가 아니라 B야');
+  const summary = '바탕화면 B 폴더에 PDF가 있는지 확인한다.';
+  const create = () => response({ ...correction, executor: 'codex', summary });
+  const corrected = await analyzeTask({ responses: { create } }, manager, task.id, options.signal);
+  const result = Promise.withResolvers();
+  const run = t.mock.fn(() => result.promise);
+  const started = startCodexTask(manager, corrected, options, run);
+  assert.equal(started?.status, 'running');
+  assert.equal(started.instruction, summary);
+  assert.equal(run.mock.calls[0].arguments[1].cwd, options.desktop);
+  assert.equal(run.mock.callCount(), 1);
+
+  const status = manager.create('status', '지금 진행 중이야?');
+  const answer = await analyzeTask(null, manager, status.id, options.signal);
+  assert.equal(answer.result, '위임 #3 · 실행 중');
+  result.resolve(codexResponse('PDF 2개'));
+  await Promise.resolve();
+  assert.equal(manager.get(task.id).result, 'PDF 2개');
+  assert.equal(manager.get(first.id), original);
+  assert.equal(manager.get(other.id), video);
+});
+
+test('실패한 Codex 작업은 정정할 수 있고 취소된 작업은 정정으로 재개하지 않는다', () => {
+  const { manager, options } = codexSession();
+  const first = decide(manager, 'A 폴더 조회', 'new', null);
+  manager.startExecution(first.id, options.signal);
+  const failed = manager.update(first.id, { status: 'failed', error: '시간 초과' });
+  const corrected = decide(manager, 'B 폴더 조회', 'correct', first.number);
+  assert.equal(corrected.status, 'analyzed');
+  assert.equal(manager.get(first.id), failed);
+  manager.startExecution(corrected.id, options.signal);
+  decide(manager, '조회 취소', 'cancel', corrected.number);
+  assert.equal(decide(manager, 'C 폴더 조회', 'correct', corrected.number).status, 'clarifying');
+  assert.equal(manager.get(corrected.id).status, 'cancelled');
+});
+
+test('끝난 조회를 연달아 정정할 때 뒤늦게 분석된 이전 정정은 실행하지 않는다', () => {
+  const { manager, options } = codexSession();
+  const first = decide(manager, 'A 폴더 조회', 'new', null);
+  manager.startExecution(first.id, options.signal);
+  manager.update(first.id, { status: 'completed', result: '폴더 없음' });
+  const earlier = manager.create('earlier', 'B 폴더야');
+  manager.startAnalysis(earlier.id, options.signal);
+  const latest = decide(manager, 'C 폴더 조회', 'correct', first.number);
+  manager.startExecution(latest.id, options.signal);
+  const stale = manager.applyAnalysis(earlier.id, { ...latest.analysis, summary: 'B 폴더 조회' });
+  assert.equal(stale.status, 'cancelled');
+  assert.equal(stale.changedBy.number, latest.number);
+  assert.equal(manager.get(latest.id).status, 'running');
+});
+
+test('상태와 가능 여부는 조회만 하고 취소 대상이 모호하거나 종료됐으면 재확인을 기다린다', () => {
   const manager = createTaskManager();
   const first = decide(manager, '문서 요약', 'new', null);
   const status = decide(manager, '어디까지 했어?', 'status', first.number);
@@ -424,6 +596,10 @@ test('진행 질문은 모델을 호출하지 않고 실제 작업 상태를 조
   }
   assert.equal((await ask('2번 작업 상태 알려줘')).result, '위임 #2 · 완료');
   assert.equal((await ask('위임 #2 상태는?')).result, '위임 #2 · 완료');
+  assert.equal(
+    (await ask('4번 작업 상태 알려줘')).result,
+    '위임 #4 · 추가 확인 대기 중 · 어느 폴더야?',
+  );
   manager.update(current.id, { status: 'awaitingApproval', ...plan });
   assert.equal((await ask('지금 진행 중이야?')).result, '위임 #3 · 승인 대기 중');
   assert.equal(manager.get(question.id).status, 'clarifying');
@@ -516,7 +692,7 @@ test('Codex 결과는 대화가 잠잠해진 뒤 원래 위임에 한 번만 보
   const run = async (_, input, signal) => {
     assert.match(input.instruction, /첫 줄/);
     await input.askApproval({ kind: 'command', details: '조회 명령' }, signal);
-    return { status: 'completed', text };
+    return codexResponse(text);
   };
   const running = startCodexTask(manager, task, options, run, async () => 'accept');
   feedback.send(task.delegationId, [codexReport(running)]);
@@ -541,6 +717,106 @@ test('Codex 결과는 대화가 잠잠해진 뒤 원래 위임에 한 번만 보
   });
   assert.deepEqual(logs, ['작업 위임 #1 · 결과 안내 전달']);
   assert.equal(feedback.latestQuestion(), undefined);
+});
+
+test('Codex가 폴더 후보를 묻고 사용자가 응이라고 답하면 원래 조건으로 조회를 이어간다', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { manager, options } = codexSession();
+  const { feedback, sent } = mockFeedback();
+  const first = decide(manager, '바탕화면 A 폴더에 PDF가 있어?', 'new', null);
+  const result = 'A 폴더를 찾지 못했어요.\n상세 목록은 로그에서만 확인';
+  const question = 'A 폴더가 없는데, B 폴더에서 PDF를 찾을까?';
+  feedback.trackTask(first.id, 'live-first');
+  options.onUpdate = feedback.onTaskUpdate;
+  const running = startCodexTask(manager, first, options, async (_, input) => {
+    assert.deepEqual(input.outputSchema.required, ['result', 'question']);
+    return codexResponse(result, question);
+  });
+  await Promise.resolve();
+  const waiting = manager.get(first.id);
+  assert.equal(waiting.status, 'clarifying');
+  assert.equal(waiting.result, result);
+  assert.equal(waiting.question, question);
+  assert.equal(taskLabel(codexReport(waiting)), 'Codex 추가 확인 필요');
+  assert.equal(getTaskPose(manager.list()), 'idle');
+  feedback.send('live-first', [codexReport(running)]);
+  feedback.onTaskUpdate(codexReport(waiting));
+  t.mock.timers.tick(1000);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].delegation_id, 'live-first');
+  assert.equal(sent[0].content, '확인 질문\n' + question);
+  assert.equal(feedback.latestQuestion(), undefined);
+  feedback.handle({
+    type: 'session.commentary.appended',
+    client_event_id: sent[0].event_id,
+    start_ms: 5000,
+  });
+
+  const reply = manager.create('live-reply', '응');
+  const summary = '바탕화면 B 폴더에서 PDF 조회';
+  const create = (body) => {
+    const input = JSON.parse(body.input);
+    assert.equal(input.lastQuestionNumber, first.number);
+    assert.equal(input.tasks[0].question, question);
+    assert.equal(input.tasks[0].result, undefined);
+    return response({ ...correction, executor: 'codex', intent: 'clarify', answerTo: 1, summary });
+  };
+  const next = await analyzeTask(
+    { responses: { create } },
+    manager,
+    reply.id,
+    options.signal,
+    feedback.latestQuestion().id,
+  );
+  feedback.trackTask(reply.id, reply.delegationId);
+  const resumed = startCodexTask(manager, next, options, async () => codexResponse('PDF 2개'));
+  assert.equal(resumed.instruction, summary);
+  feedback.send(reply.delegationId, [codexReport(resumed), manager.get(first.id)]);
+  assert.equal(feedback.latestQuestion(), undefined);
+  assert.deepEqual(manager.get(first.id).changedBy, { number: reply.number, intent: 'clarify' });
+  await Promise.resolve();
+  t.mock.timers.tick(1000);
+  assert.equal(manager.get(reply.id).status, 'completed');
+  assert.deepEqual(
+    sent.map((event) => event.content),
+    ['확인 질문\n' + question, '작업 결과\nPDF 2개'],
+  );
+});
+
+test('질문을 말하기 전에 취소하면 Codex의 질문은 보내지 않는다', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { manager, options } = codexSession();
+  const { feedback, sent } = mockFeedback();
+  const task = decide(manager, '파일 조회', 'new', null);
+  feedback.trackTask(task.id, 'live-first');
+  options.onUpdate = feedback.onTaskUpdate;
+  startCodexTask(manager, task, options, async () => codexResponse('후보 두 개', '어느 폴더야?'));
+  await Promise.resolve();
+  const cancel = decide(manager, '조회 취소', 'cancel', task.number);
+  feedback.send('live-cancel', [cancel, manager.get(task.id)]);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(
+    sent.map((event) => event.content),
+    ['작업 취소 완료'],
+  );
+});
+
+test('결과 속 물음표는 확인 질문으로 취급하지 않고 잘못된 질문은 읽어 주지 않는다', async () => {
+  const { manager, options } = codexSession();
+  const text = '문서 제목은 “오늘 뭐 하지?”입니다.';
+  for (const question of [
+    null,
+    '줄바꿈\n세부 내용',
+    '가'.repeat(121),
+    'C:\\private\\파일을 볼까?',
+  ]) {
+    const task = decide(manager, '제목 확인 ' + manager.list().length, 'new', null);
+    startCodexTask(manager, task, options, async () => codexResponse(text, question));
+    await Promise.resolve();
+    const updated = manager.get(task.id);
+    assert.equal(updated.status, question === null ? 'completed' : 'failed');
+    assert.equal(updated.question, undefined);
+  }
 });
 
 test('분석 응답보다 빠른 완료, 즉시 실패, 승인창 취소를 순서대로 한 번씩 전달한다', (t) => {
@@ -626,7 +902,7 @@ test('확인 질문은 Live 위임 ID로 보내고 서버가 받은 뒤에만 �
   assert.equal(event.type, 'session.commentary.append');
   assert.equal(event.delegation_id, task.delegationId);
   assert.notEqual(event.delegation_id, task.id);
-  assert.equal(event.content, task.question);
+  assert.equal(event.content, '확인 질문\n' + task.question);
   assert.equal(feedback.latestQuestion(), undefined);
   const ack = {
     type: 'session.commentary.appended',
@@ -674,7 +950,7 @@ test('취소 대상을 되물어도 GPT-Live에는 취소 완료 사실만 한 �
   const first = decide(manager, '검색', 'new', null);
   const question = decide(manager, '그거 취소해', 'unknown', null, '어느 작업을 취소할까?');
   feedback.send('ask', [question]);
-  assert.equal(sent[0].content, question.question);
+  assert.equal(sent[0].content, '확인 질문\n' + question.question);
   feedback.handle({
     type: 'session.commentary.appended',
     client_event_id: sent[0].event_id,
@@ -923,12 +1199,14 @@ test('대상 확인과 실행 승인을 구분하고, 종료된 작업은 변경
   assert.equal(manager.update(id, { status: 'cancelled' }), undefined);
 });
 
-test('실행은 하나씩 허용하고 취소 후 늦게 도착한 결과는 무시한다', () => {
+test('직접 상태를 바꿔도 Codex 실행은 두 건까지 허용하고 취소 후 늦은 결과는 무시한다', () => {
   const manager = createTaskManager();
   const a = manager.create('a');
   const b = manager.create('b');
-  for (const task of [a, b]) manager.update(task.id, { status: 'analyzing' });
+  const c = manager.create('c');
+  for (const task of [a, b, c]) manager.update(task.id, { status: 'analyzing' });
   manager.update(a.id, { status: 'running', ...plan });
+  manager.update(c.id, { status: 'running', ...plan });
   assert.equal(manager.update(b.id, { status: 'running', ...plan }), undefined);
   manager.update(a.id, { status: 'cancelled' });
   assert.equal(manager.update(a.id, { status: 'completed', result: '늦은 응답' }), undefined);

@@ -61,7 +61,12 @@ function findWindowsCodex(root: string, signal: AbortSignal): Promise<string | u
   });
 }
 
-type CodexTask = Readonly<{ cwd: string; instruction: string; askApproval?: AskForApproval }>;
+type CodexTask = Readonly<{
+  cwd: string;
+  instruction: string;
+  outputSchema?: object;
+  askApproval?: AskForApproval;
+}>;
 type TurnResult =
   | { status: 'completed'; text: string; commandSucceeded: boolean }
   | { status: 'cancelled' | 'approvalRequired' };
@@ -220,7 +225,7 @@ function runAppServer(
         if (method === 'item/fileChange/patchUpdated' && params.turnId === turnId) {
           const item = items.get(params.itemId);
           if (item?.type !== 'fileChange') return;
-          // 검토 중인 내용이 바뀌면 이전 창의 결정으로 새 패치를 승인할 수 없다.
+          // 검토 중인 내용이 바뀌면 이전 창의 결정으로 새 패치를 승인할 수 없음
           if (
             pending?.itemId === params.itemId &&
             JSON.stringify(item.changes) !== JSON.stringify(params.changes)
@@ -314,6 +319,7 @@ function runAppServer(
           params: {
             threadId,
             effort: 'low',
+            outputSchema: task.outputSchema,
             input: [{ type: 'text', text: task.instruction, text_elements: [] }],
           },
         });

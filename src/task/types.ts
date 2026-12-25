@@ -14,8 +14,12 @@ export type TaskAnalysis = Readonly<{
 export type TaskUpdate =
   | { status: 'analyzing' }
   | { status: 'analyzed'; analysis: TaskAnalysis }
-  | { status: 'clarifying'; question: string }
-  | { status: 'awaitingApproval' | 'running'; executor: TaskExecutor; instruction: string }
+  | { status: 'clarifying'; question: string; result?: string }
+  | {
+      status: 'queued' | 'awaitingApproval' | 'running'; // 실행 대기 (병렬 처리 시), 승인 대기, 실행 중
+      executor: TaskExecutor;
+      instruction: string;
+    }
   | { status: 'completed'; result: string }
   | { status: 'failed'; error: string }
   | { status: 'cancelled'; changedBy?: TaskChange };

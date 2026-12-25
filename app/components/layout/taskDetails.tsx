@@ -88,7 +88,9 @@ export default function TaskDetails({ task, onClose }: TaskDetailsProps) {
               </p>
             )}
             {analysis && <p>{analysis.summary}</p>}
-            {task.question && <p className='text-primary'>{task.question}</p>}
+            {task.selectedExecutor !== 'codex' && task.question && (
+              <p className='text-primary'>{task.question}</p>
+            )}
             {task.selectedExecutor !== 'codex' && task.result && (
               <p className='text-primary'>{task.result}</p>
             )}
@@ -96,11 +98,13 @@ export default function TaskDetails({ task, onClose }: TaskDetailsProps) {
           {task.selectedExecutor === 'codex' && (
             <section className='space-y-2 wrap-anywhere'>
               <h3 className='font-semibold text-primary'>Codex 작업</h3>
+              {task.status === 'queued' && <p>대기열에 있어요. 자리가 나면 순서대로 시작해요.</p>}
               {task.status === 'running' && <p>실행 중이에요.</p>}
               {task.status === 'awaitingApproval' && <p>승인창에서 답변을 기다리고 있어요.</p>}
               {task.status === 'cancelled' && <p>작업이 취소됐어요.</p>}
               {task.error && <p className='text-destructive'>{task.error}</p>}
               {task.result && <p className='whitespace-pre-wrap text-foreground'>{task.result}</p>}
+              {task.question && <p className='text-primary'>{task.question}</p>}
             </section>
           )}
           <section>

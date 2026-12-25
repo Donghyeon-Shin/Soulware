@@ -5,6 +5,7 @@ export const taskStatusLabels: Record<TaskStatus, string> = {
   pending: '접수됨',
   analyzing: '요청 분석 중',
   analyzed: '분석 완료 · 실행 전',
+  queued: '실행 대기 중',
   clarifying: '추가 확인 대기 중',
   awaitingApproval: '승인 대기 중',
   running: '실행 중',
@@ -43,8 +44,10 @@ export function taskLabel({
     return `${action} · 위임 #${changedBy.number}`;
   }
   if (selectedExecutor === 'codex') {
+    if (status === 'queued') return 'Codex 실행 대기 중';
     if (status === 'running') return 'Codex 실행 중';
     if (status === 'awaitingApproval') return 'Codex 승인 대기 중';
+    if (status === 'clarifying') return 'Codex 추가 확인 필요';
     if (status === 'completed') return `Codex 완료 · ${result}`;
     if (status === 'cancelled') return 'Codex 작업 취소';
     if (status === 'failed') return `Codex 실행 실패 · ${error}`;

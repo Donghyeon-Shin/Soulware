@@ -45,16 +45,16 @@ const thread = {
   approvalsReviewer: 'user',
 };
 
-function startTask(t, account = { type: 'chatgpt' }, askApproval) {
-  const mock = mockServer(t, { ...task, askApproval });
+function startTask(t, account = { type: 'chatgpt' }, askApproval, outputSchema) {
+  const mock = mockServer(t, { ...task, askApproval, outputSchema });
   const emit = (message) => mock.server.stdout.write(JSON.stringify(message) + '\n');
   emit({ id: 1, result: { userAgent: 'codex' } });
   emit({ id: 2, result: { account } });
   return { ...mock, emit };
 }
 
-function startTurn(t, askApproval) {
-  const mock = startTask(t, undefined, askApproval);
+function startTurn(t, askApproval, outputSchema) {
+  const mock = startTask(t, undefined, askApproval, outputSchema);
   const { emit } = mock;
   emit({ id: 3, result: thread });
   emit({ id: 4, result: { turn: { id: 'turn-1', status: 'inProgress' } } });
@@ -76,6 +76,7 @@ test('임시 읽기 전용 스레드에서 해당 작업의 최종 답만 완료
   assert.equal(requests[4].method, 'turn/start');
   assert.equal(requests[4].params.threadId, 'thread-1');
   assert.equal(requests[4].params.input[0].text, task.instruction);
+  assert.equal(requests[4].params.outputSchema, undefined);
   item({ type: 'agentMessage', phase: 'commentary', text: '찾아볼게' });
   item({ type: 'commandExecution', status: 'completed', exitCode: 0 });
   item({ type: 'agentMessage', phase: 'final_answer', text: ' 2\n' });
@@ -85,6 +86,16 @@ test('임시 읽기 전용 스레드에서 해당 작업의 최종 답만 완료
   complete('completed');
   assert.deepEqual(await result, { status: 'completed', text: '2', commandSucceeded: true });
   assert.equal(requests.length, 5);
+});
+
+test('지정한 답변 형식은 turn/start에 전달하고 확인 질문이 담긴 최종 답을 반환한다', async (t) => {
+  const schema = { type: 'object', properties: { question: { type: 'string' } } };
+  const { requests, result, item, complete } = startTurn(t, undefined, schema);
+  assert.deepEqual(requests[4].params.outputSchema, schema);
+  const text = JSON.stringify({ question: 'B 폴더에서 찾을까?' });
+  item({ type: 'agentMessage', phase: 'final_answer', text });
+  complete('completed');
+  assert.equal((await result).text, text);
 });
 
 test('ChatGPT 로그인이 아니면 작업 요청을 보내지 않는다', async (t) => {

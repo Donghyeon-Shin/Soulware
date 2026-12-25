@@ -29,7 +29,9 @@ function ApprovalWindow({ request }: { request: CodexApproval }) {
     >
       <header className='flex shrink-0 items-center gap-2 border-b border-border py-2.5 pr-3 pl-5 [-webkit-app-region:drag]'>
         <ShieldCheck className='size-5 text-primary' />
-        <span className='text-sm font-semibold'>Codex 승인 요청</span>
+        <span className='text-sm font-semibold'>
+          Codex 승인 요청{request.taskNumber && ` · 위임 #${request.taskNumber}`}
+        </span>
         {request.preview && (
           <span className='rounded-md bg-primary/10 px-2 py-1 text-xs font-medium text-primary'>
             미리보기

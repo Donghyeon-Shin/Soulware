@@ -11,6 +11,7 @@ export const codexLoginLabels = {
 export type CodexLoginStatus = keyof typeof codexLoginLabels;
 
 export type CodexApproval = {
+  taskNumber?: number;
   kind: 'command' | 'files' | 'network' | 'permissions';
   details: string;
   cwd?: string;
