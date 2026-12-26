@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { AppWindow, Camera, Monitor, RefreshCw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { Button } from '~/components/ui/button';
 import ScreenAnalysisPanel from './screenAnalysis';
+import { ActionMarkers } from './screenActions';
 import { captureFrame } from '~/lib/capture';
+import type { ScreenAnalysis } from '../../../src/computerUse/analyze';
 import type { CaptureTarget, CaptureWindow } from '../../../src/computerUse/capture';
 
 type CapturePreviewProps = {
@@ -23,11 +25,13 @@ export default function CapturePreview({ mode, onClose, onEvent }: CapturePrevie
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [size, setSize] = useState<{ width: number; height: number }>();
+  const [result, setResult] = useState<ScreenAnalysis>();
   const screen = target === 'screen';
   const name = screen ? '전체 화면' : target?.name;
 
   async function refresh() {
     setSize(undefined);
+    setResult(undefined);
     setTarget(undefined);
     if (canvas.current) canvas.current.width = 0;
     setBusy('열려 있는 창을 찾고 있어요.');
@@ -62,6 +66,7 @@ export default function CapturePreview({ mode, onClose, onEvent }: CapturePrevie
     const controller = new AbortController();
     capture.current = controller;
     setSize(undefined);
+    setResult(undefined);
     setTarget(next);
     setBusy(next === 'screen' ? '전체 화면을 캡처하고 있어요.' : '선택한 창을 캡처하고 있어요.');
     setError('');
@@ -101,7 +106,7 @@ export default function CapturePreview({ mode, onClose, onEvent }: CapturePrevie
       aria-labelledby='capture-title'
       className='m-auto w-[calc(100%-2rem)] overflow-hidden rounded-2xl border border-border bg-card text-card-foreground shadow-2xl backdrop:bg-black/65'
     >
-      <div className='flex max-h-[85vh] flex-col'>
+      <div className='flex max-h-[92vh] flex-col'>
         <header className='flex items-center gap-2.5 border-b border-border py-3 pr-3 pl-5'>
           <Camera className='text-primary' />
           <h2 id='capture-title' className='mr-auto text-base font-semibold'>
@@ -135,7 +140,7 @@ export default function CapturePreview({ mode, onClose, onEvent }: CapturePrevie
             <X />
           </Button>
         </header>
-        <div className='entries space-y-3 px-4'>
+        <div className={size ? 'flex min-h-0 flex-col gap-2 px-4 py-2' : 'entries space-y-3 px-4'}>
           {busy && (
             <p role='status' className='py-5 text-center text-muted-foreground'>
               {busy}
@@ -171,14 +176,24 @@ export default function CapturePreview({ mode, onClose, onEvent }: CapturePrevie
             hidden={!size}
             className='max-h-[50vh] overflow-auto rounded-lg border border-border bg-background'
           >
-            <canvas
-              ref={canvas}
-              aria-label='캡처 이미지'
-              className={zoom ? 'block max-w-none' : 'mx-auto block max-h-[48vh] max-w-full'}
-            />
+            <div
+              className='relative mx-auto'
+              style={
+                size && {
+                  width: zoom
+                    ? size.width
+                    : `min(100%, ${size.width}px, ${(48 * size.width) / size.height}vh)`,
+                }
+              }
+            >
+              <canvas ref={canvas} aria-label='캡처 이미지' className='block h-auto w-full' />
+              {size && result && 'actions' in result && (
+                <ActionMarkers actions={result.actions} {...size} />
+              )}
+            </div>
           </div>
           {size && (
-            <div className='flex items-center gap-2'>
+            <div className='flex shrink-0 items-center gap-2'>
               <div className='min-w-0 flex-1'>
                 <p title={name} className='truncate text-foreground'>
                   {name}
@@ -199,7 +214,7 @@ export default function CapturePreview({ mode, onClose, onEvent }: CapturePrevie
           )}
         </div>
         {size ? (
-          <ScreenAnalysisPanel canvas={canvas} />
+          <ScreenAnalysisPanel canvas={canvas} result={result} setResult={setResult} />
         ) : (
           <p className='border-t border-border px-5 py-3 text-xs text-muted-foreground'>
             {screen ? '마우스가 있는 모니터 한 대를' : '선택한 창만'} 한 번 캡처해요. 캡처만 하면
