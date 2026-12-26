@@ -33,7 +33,7 @@ const operationInstructions = [
   '검색을 요청했고 빈 검색칸이 확실하면 검색칸 클릭 → 한 줄 입력 → Enter를 한 묶음으로 보내. 입력만 요청한 경우 전송하지 마. 검색 외 Enter는 명시적인 요청이 있어야 해.',
 ].join('\n');
 
-// Task Manager가 현재 화면에서 결정한다. 추천은 답변으로 끝내고 조작은 결과를 확인하며 이어간다.
+// Task Manager가 현재 화면에서 결정. 추천은 답변으로 끝내고 조작은 결과를 확인하며 이어감
 export function createScreenPlanner(client: OpenAI | null) {
   return function planScreen({
     image,

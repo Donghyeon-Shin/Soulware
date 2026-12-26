@@ -12,7 +12,7 @@ const approval = {
     ipcRenderer.invoke('approval:read'),
   show: (height: number) => ipcRenderer.send('approval:show', height),
   decide(decision: ApprovalDecision | ScreenDecision) {
-    // Esc는 사용자 활성화를 만들지 않는다. 허용은 이 창에서 직접 누른 경우에만 전달한다.
+    // Esc는 사용자 활성화를 만들지 않음. 허용은 이 창에서 직접 누른 경우에만 전달.
     if (decision !== 'cancel' && !navigator.userActivation.isActive) return;
     ipcRenderer.send('approval:decide', decision);
   },

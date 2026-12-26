@@ -14,7 +14,7 @@ export default function AvatarControls({ percent, onResize }: AvatarControlsProp
   const [panelVisible, setPanelVisible] = useState<boolean>();
   const panelAction = panelVisible ? '음성 패널 숨기기' : '음성 패널 열기';
 
-  // VRM 단독 실행에서는 패널 상태를 받지 않으므로 버튼을 표시하지 않는다.
+  // VRM 단독 실행에서는 패널 상태를 받지 않으므로 버튼을 표시하지 않음.
   useEffect(() => window.vrmWindow.onPanelVisibility(setPanelVisible), []);
 
   useEffect(() => {

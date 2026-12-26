@@ -33,7 +33,8 @@ const descriptionInstructions = [
   '버튼을 묻는다면 주변 문구와 위치를 설명해. 마우스나 키보드를 조작할 수 없으며 실행했다고 말하지 마.',
 ].join('\n');
 
-// 음성 위임은 작업 관리자가 선택한 설정을 쓴다. 개발 패널에서 직접 테스트할 때만 Luna를 쓴다.
+// 음성 위임은 작업 관리자가 선택한 설정을 씀.
+// 개발 패널에서 직접 테스트할 때만 Luna를 씀.
 type ScreenPlan = {
   model: string;
   reasoning: Reasoning;
@@ -91,9 +92,9 @@ export async function analyzeScreen(
     .filter(Boolean)
     .join('\n');
   const imageUrl = `data:image/png;base64,${png.toString('base64')}`;
-  // 위임한 작업은 매 단계 탐색과 승인 조작을 구분. 수동 미리보기는 기존 도구를 쓴다.
+  // 위임한 작업은 매 단계 탐색과 승인 조작을 구분. 수동 미리보기는 기존 도구를 씀.
   const format = planning ? navigationFormat : review ? reviewFormat : undefined;
-  // 90초 뒤 입력용 캡처가 만료된다. 형식 보정도 같은 시간 안에서 처리한다.
+  // 90초 뒤 입력용 캡처가 만료된다. 형식 보정도 같은 시간 안에서 처리.
   const deadline = Date.now() + (plan ? 75_000 : 60_000);
   const request = (input: ResponseInput, timeout: number) =>
     client.responses.create(
@@ -136,7 +137,7 @@ export async function analyzeScreen(
             ],
           },
         ];
-    // 같은 캡처에 대한 형식 보정 또는 screenshot 응답은 합쳐서 한 번만 허용한다.
+    // 같은 캡처에 대한 형식 보정 또는 screenshot 응답은 합쳐서 한 번만 허용.
     const limit = planning || !review ? 2 : 1;
     for (let turn = 0; turn < limit; turn++) {
       const timeout = deadline - Date.now();
@@ -180,7 +181,7 @@ export async function analyzeScreen(
         if (!review || planning) return preview;
         return { ...preview, actions: preview.actions.slice(0, 1), next: true };
       }
-      // 미리보기의 실행 결과 확인은 추가로 요청하지 않는다.
+      // 미리보기의 실행 결과 확인은 추가로 요청하지 않음.
       if (review && !planning)
         return {
           status: 'uncertain',

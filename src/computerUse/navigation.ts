@@ -2,7 +2,7 @@ import type { ComputerAction } from 'openai/resources/responses/responses';
 import type { ActionPreview } from './actions.ts';
 import { readReview, type ReviewStatus } from './review.ts';
 
-// 탐색할 대상의 종류를 먼저 판단한다. 임의의 클릭 좌표만으로는 자동 실행하지 않는다.
+// 탐색할 대상의 종류를 먼저 판단. 임의의 클릭 좌표만으로는 자동 실행하지 않음.
 const targets = ['open_row', 'folder', 'tab', 'menu', 'list_item', 'scroll'] as const;
 export type NavigationTarget = (typeof targets)[number];
 export type ScreenObservation = {
@@ -55,7 +55,7 @@ export const navigationInstructions = [
   '전송·삭제·결제·다운로드·파일 실행·권한 부여·설정 변경 등은 탐색 분류를 사용하지 마. 명시적으로 요청한 조작 중 효과가 불명확하거나 승인이 필요한 왼쪽 클릭은 confirm_click으로 제안해. 요청과 무관한 조작은 금지야.',
 ].join('\n');
 
-// 형식 오류만 같은 화면으로 다시 판단한다. 잘못된 좌표나 지원하지 않는 동작은 여기 포함하지 않는다.
+// 형식 오류만 같은 화면으로 다시 판단. 잘못된 좌표나 지원하지 않는 동작은 여기 포함하지 않음.
 function formatError(error: string) {
   return { error, invalidFormat: true } as const;
 }
@@ -66,7 +66,7 @@ export function readNavigation(
   height: number,
   steps: ScreenStep[] = [],
 ): ActionPreview | ReturnType<typeof formatError> | { status: ReviewStatus; answer: string } {
-  // 응답 원문이나 파싱 예외 대신 검증에 실패한 항목만 로그와 음성으로 전달한다.
+  // 응답 원문이나 파싱 예외 대신 검증에 실패한 항목만 로그와 음성으로 전달.
   if (!text.trim()) return formatError('화면 분석 응답이 비어 있어요.');
   let value;
   try {
@@ -128,7 +128,7 @@ export function requiresApproval(text: string) {
   );
 }
 
-// 드래그 경로 중간점과 미세한 좌표 차이 때문에 동일한 시도를 계속 허용하지 않는다.
+// 드래그 경로 중간점과 미세한 좌표 차이 때문에 동일한 시도를 계속 허용하지 않음.
 export function sameAttempt(previous: ComputerAction, next: ComputerAction) {
   if (previous.type !== next.type) return false;
   if (previous.type === 'scroll' && next.type === 'scroll')
@@ -145,7 +145,7 @@ export function sameAttempt(previous: ComputerAction, next: ComputerAction) {
   return JSON.stringify(previous) === JSON.stringify(next);
 }
 
-// 같은 위치에서 클릭으로 선택만 됐다면 더블 클릭 한 번까지 허용한다.
+// 같은 위치에서 클릭으로 선택만 됐다면 더블 클릭 한 번까지 허용.
 export function repeatedClick(previous: ComputerAction[], next: ComputerAction) {
   if (next.type !== 'click' && next.type !== 'double_click') return false;
   return previous.some(

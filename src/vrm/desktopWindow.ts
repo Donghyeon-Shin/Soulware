@@ -44,7 +44,7 @@ export function setupDesktopWindow(
   win.setAlwaysOnTop(true, process.platform === 'win32' ? 'screen-saver' : 'floating');
   win.once('ready-to-show', () => win.showInactive());
   if (process.platform === 'win32') {
-    // 다른 앱이 최상단 창을 열면 항상 위 설정이 켜져 있어도 순서가 밀릴 수 있다.
+    // 다른 앱이 최상단 창을 열면 항상 위 설정이 켜져 있어도 순서가 밀릴 수 있음.
     const raiseAvatar = () => {
       if (win.isDestroyed() || !win.isVisible() || win.isMinimized()) return;
       // 승인창과 포인팅 효과가 먼저 보이도록 한다.
@@ -146,7 +146,7 @@ export function setupDesktopWindow(
     const bounds = win.getContentBounds();
     if (size.width > bounds.width || size.height > bounds.height) fitWindow(true);
 
-    // 렌더러가 로딩 중이거나 재시작해도 큰 투명 창이 남지 않도록 복구한다.
+    // 렌더러가 로딩 중이거나 재시작해도 큰 투명 창이 남지 않도록 복구.
     clearTimeout(fitTimer);
     fitTimer = setTimeout(fitWindow, 1000);
     return size;

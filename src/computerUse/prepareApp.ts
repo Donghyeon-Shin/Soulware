@@ -27,7 +27,7 @@ export type ReadyApp = {
   close: () => Promise<CloseResult>;
 };
 
-// 창을 준비할 때 고른 모니터와 프로세스에만 이후의 화면 작업을 허용한다.
+// 창을 준비할 때 고른 모니터와 프로세스에만 이후의 화면 작업을 허용.
 export async function prepareApp(
   names: readonly string[],
   signal: AbortSignal,
@@ -54,7 +54,7 @@ export async function prepareApp(
   let identified = false;
   if (newWindow) {
     if (!resolveMissing) return { error: '새 창을 열 수 없어요.' };
-    // 브라우저는 같은 프로세스에서 새 창을 열 수 있으므로 기존 창 핸들만 제외한다.
+    // 브라우저는 같은 프로세스에서 새 창을 열 수 있으므로 기존 창 핸들만 제외.
     const existing = new Set(initial.windows.map((window) => window.root));
     const added = (list: AppWindow[]) =>
       list.filter((window) => !window.hidden && !existing.has(window.root));
@@ -109,7 +109,7 @@ export async function prepareApp(
   signal.throwIfAborted();
   if (windowAction !== 'minimize' && (hidden || minimized)) api.restore(root, minimized);
 
-  // Windows가 복원 요청을 비동기로 처리하고 전경 전환을 거부할 수도 있다.
+  // Windows가 복원 요청을 비동기로 처리하고 전경 전환을 거부할 수도 있음.
   let requested = false;
   for (let attempt = 0; attempt < 20; attempt++) {
     if (attempt) await delay(60, undefined, { signal });
@@ -122,7 +122,7 @@ export async function prepareApp(
       (!launchOnly && !current.onDisplay)
     )
       return changed;
-    // 최소화는 전경으로 가져오지 않고 같은 창이 실제로 숨겨졌는지만 확인한다.
+    // 최소화는 전경으로 가져오지 않고 같은 창이 실제로 숨겨졌는지만 확인.
     if (windowAction === 'minimize') {
       if (current.minimized || current.hidden)
         return attempt
@@ -133,7 +133,7 @@ export async function prepareApp(
     }
     if (current.hidden || current.minimized) continue;
     if (current.foreground) {
-      // 입력으로 새 대화창 등이 열린 경우에도 같은 앱의 전경 창만 이어서 관찰한다.
+      // 입력으로 새 대화창 등이 열린 경우에도 같은 앱의 전경 창만 이어서 관찰.
       function foreground(afterInput: boolean): AppWindow | undefined {
         const handle = afterInput ? api.foreground() : root;
         if (handle !== root && matches.some((w) => w.root === handle)) return;
@@ -148,7 +148,7 @@ export async function prepareApp(
         )
           return window;
       }
-      // 최소화 복원 애니메이션 도중에 첫 화면을 읽지 않도록 합성을 기다린다.
+      // 최소화 복원 애니메이션 도중에 첫 화면을 읽지 않도록 합성을 기다림.
       if (minimized || hidden) {
         await delay(180, undefined, { signal });
         if (!foreground(false)) return changed;

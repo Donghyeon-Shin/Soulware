@@ -23,7 +23,7 @@ export type InputResult = {
   message: string;
   frame?: ScreenFrame | null;
   cancelled?: boolean;
-  // 새 화면이 없을 때에도 전송된 입력은 기록한다. 재시도에 키 입력 원문이나 좌표를 남기지 않는다.
+  // 새 화면이 없을 때에도 전송된 입력은 기록. 재시도에 키 입력 원문이나 좌표를 남기지 않음.
   sentTypes?: Pick<ComputerAction, 'type'>[];
 };
 
@@ -69,11 +69,16 @@ function displayState(display: Electron.Display) {
   return { id: display.id, bounds, key };
 }
 
+type WindowSnapshot = {
+  windows?: WindowTarget[];
+  desktop?: WindowTarget;
+};
+
 type Capture = {
   id: number;
   expires: number;
   display: ReturnType<typeof displayState>;
-  snapshot?: Map<string, string>;
+  snapshot?: WindowSnapshot;
   review?: InputReview;
 };
 type InputStep = {
@@ -93,6 +98,40 @@ type PendingInput = {
 
 type InputSource = { event: IpcMainInvokeEvent } | { signal: AbortSignal; automatic: boolean };
 
+function snapshotProblem(
+  snapshot: WindowSnapshot | undefined,
+  target: WindowTarget,
+  steps: InputStep[],
+) {
+  if (!snapshot?.windows) return '캡처 시점의 창 목록을 가져오지 못해 자동 입력을 중단했어요.';
+  const { windows, desktop } = snapshot;
+  if (!desktop || target.root !== desktop.root) {
+    if (windows.some((win) => win.key === target.key && win.title === target.title)) return;
+    return '캡처 시점의 대상 창을 확인할 수 없어 자동 입력을 중단했어요.';
+  }
+
+  // 바탕화면은 다른 창 뒤에도 존재. 원래 가려져 있던 아이콘을 대신 누르지 않음.
+  const pointer = steps[0]?.pointer;
+  if (steps.length !== 1 || (pointer?.type !== 'click' && pointer?.type !== 'double_click'))
+    return '바탕화면에서는 클릭이나 더블 클릭을 한 번씩 자동 실행할 수 있어요.';
+  if (
+    desktop.key !== target.key ||
+    desktop.child !== target.child ||
+    desktop.title !== target.title
+  )
+    return '캡처 시점의 바탕화면 아이콘 영역과 달라 자동 입력을 중단했어요.';
+  const { x, y } = pointer.path[0];
+  const covered = windows.some(
+    ({ root, bounds }) =>
+      root !== desktop.root &&
+      x >= bounds.x &&
+      x < bounds.x + bounds.width &&
+      y >= bounds.y &&
+      y < bounds.y + bounds.height,
+  );
+  if (covered) return '캡처 시점에 다른 창이 가린 바탕화면 위치라 클릭하지 않았어요.';
+}
+
 const pointerNames = {
   click: '왼쪽 클릭',
   double_click: '더블 클릭',
@@ -100,7 +139,7 @@ const pointerNames = {
   scroll: '스크롤',
 };
 
-// 명시한 창이 하나면 우선하고, 그 외에는 승인창이 열리기 직전의 활성 창을 제안한다.
+// 명시한 창이 하나면 우선하고, 그 외에는 승인창이 열리기 직전의 활성 창을 제안.
 function defaultWindowIndex(
   targets: WindowTarget[],
   isForeground: (target: WindowTarget) => boolean,
@@ -122,7 +161,7 @@ function defaultWindowIndex(
   if (active >= 0) return active;
 }
 
-// 원본 PNG와 실제 모니터 크기가 맞을 때만 캡처 좌표를 Windows 물리 좌표로 변환한다.
+// 원본 PNG와 실제 모니터 크기가 맞을 때만 캡처 좌표를 Windows 물리 좌표로 변환.
 function toPointer(
   { width, height }: Electron.Size,
   bounds: Electron.Rectangle,
@@ -156,7 +195,7 @@ function toPointer(
       const dx = point.x - previous.x;
       const dy = point.y - previous.y;
       if (!dx && !dy) continue;
-      // 시작점과 끝점만 온 경우에도 중간 위치의 창을 확인하고 순서대로 이동한다.
+      // 시작점과 끝점만 온 경우에도 중간 위치의 창을 확인하고 순서대로 이동.
       const steps = Math.ceil(Math.hypot(dx, dy) / 32);
       if (path.length + steps > 256) return;
       for (let i = 1; i < steps; i++) {
@@ -184,7 +223,7 @@ function toPointer(
   return { type: action.type, path };
 }
 
-// 드래그는 전체 경로가 패널을 통과해야 한다. 나머지는 해당 위치만 잠시 비운다.
+// 드래그는 전체 경로가 패널을 통과해야 한다. 나머지는 해당 위치만 잠시 비움.
 function revealPointer(panel: BrowserWindow, pointer: PointerAction) {
   if (!panel.isVisible()) return;
   if (pointer.type === 'drag') {
@@ -198,7 +237,7 @@ function revealPointer(panel: BrowserWindow, pointer: PointerAction) {
   const x = dip.x - bounds.x;
   const y = dip.y - bounds.y;
   const { width, height } = bounds;
-  const margin = 24; // 영역이 너무 작으면 150% 배율에서 패널이 클릭 대상으로 잡힌다.
+  const margin = 24; // 영역이 너무 작으면 150% 배율에서 패널이 클릭 대상으로 잡힘.
   const left = Math.max(0, x - margin);
   const right = Math.min(width, x + margin);
   const top = Math.max(0, y - margin);
@@ -252,17 +291,23 @@ export function setupInput(
 
   function trackCapture(id: number, display: Electron.Display, task: boolean): Capture {
     const state = displayState(display);
-    // 모델 응답을 기다리는 동안 다른 창이 같은 위치에 나타날 수 있어 캡처 시점의 창도 보관한다.
-    const snapshot = task ? new Map<string, string>() : undefined;
-    // 창 목록이 늦거나 조회에 실패하면 자동 입력을 허용하지 않는다.
+    // 모델 응답을 기다리는 동안 다른 창이 같은 위치에 나타날 수 있어 캡처 시점의 창도 보관.
+    const snapshot: WindowSnapshot | undefined = task ? {} : undefined;
+    // 창 목록이 늦거나 조회에 실패하면 자동 입력을 허용하지 않음.
     if (snapshot) {
-      void windowsOnDisplay(state.bounds)
-        .then((targets) => {
-          for (const { key, title } of targets) snapshot.set(key, title);
-        })
-        .catch(() => snapshot.clear());
+      void readSnapshot(state.bounds, snapshot).catch(() => {
+        snapshot.windows = undefined;
+      });
     }
     return { id, display: state, expires: Date.now() + 90_000, snapshot };
+  }
+
+  async function readSnapshot(bounds: Electron.Rectangle, snapshot: WindowSnapshot) {
+    windows ??= createWindowsTarget();
+    // Electron의 개별 창 목록에서 빠지는 바탕화면은 키보드 대상과 분리.
+    const desktop = windows.desktopIcons(bounds);
+    snapshot.windows = await windowsOnDisplay(bounds);
+    snapshot.desktop = desktop;
   }
 
   function captured(id: number, display?: Electron.Display, task = false) {
@@ -310,7 +355,7 @@ export function setupInput(
       windows ??= createWindowsTarget();
       const matches = (target: WindowTarget) =>
         !expected || (target.root === expected.root && target.pid === expected.pid);
-      // 수동 미리보기의 실행 버튼은 첫 동작 또는 클릭과 키 입력 한 쌍만 허용한다.
+      // 수동 미리보기의 실행 버튼은 첫 동작 또는 클릭과 키 입력 한 쌍만 허용.
       const pair = first?.type === 'click' && !!keyboardLabel(actions[1]);
       const sequenceActions = frame.snapshot ? actions : actions.slice(0, pair ? 2 : 1);
       const batch = sequenceActions.length > 1 && !(pair && sequenceActions.length === 2);
@@ -364,7 +409,7 @@ export function setupInput(
         }
         steps.push({ action, pointer, targets });
       }
-      // 같은 화면에 제안된 모든 위치를 먼저 확인한다. 키 입력만 있으면 기존 창 선택을 유지한다.
+      // 같은 화면에 제안된 모든 위치를 먼저 확인. 키 입력만 있으면 기존 창 선택을 유지.
       const targets = fixed
         ? [fixed]
         : (await windowsOnDisplay(frame.display.bounds)).filter(matches);
@@ -471,11 +516,13 @@ export function setupInput(
         return { message: 'Esc 중지 단축키를 등록할 수 없어 입력을 중단했어요.' };
       await timers.setTimeout(800, undefined, { signal });
       if (!ready()) return cancelled;
-      if (automatic && pending.capture.snapshot?.get(target.key) !== target.title)
-        return { message: '캡처 시점의 대상 창을 확인할 수 없어 자동 입력을 중단했어요.' };
+      if (automatic) {
+        const message = snapshotProblem(pending.capture.snapshot, target, steps);
+        if (message) return { message };
+      }
       if (automatic && pending.requireForeground && !windows.isForeground(target))
         return { message: '앱이 더 이상 맨 앞에 없어 자동 입력을 중단했어요.' };
-      // 입력을 시작하면 패널에서 대상 창으로 포커스가 넘어간다.
+      // 입력을 시작하면 패널에서 대상 창으로 포커스가 넘어감.
       panel.removeListener('blur', stop);
       for (const [i, step] of steps.entries()) {
         const { action, pointer: gesture } = step;
@@ -484,7 +531,7 @@ export function setupInput(
         if (!currentSource()) return interrupted(stopped);
         const problem = captureProblem(pending.capture);
         if (problem) return interrupted(problem);
-        // 첫 입력이 끝난 뒤 다른 창으로 넘어갔다면 다시 포커스를 가져오지 않는다.
+        // 첫 입력이 끝난 뒤 다른 창으로 넘어갔다면 다시 포커스를 가져오지 않음.
         if (i && task && !windows.isForeground(target))
           return interrupted('대상 창이 더 이상 맨 앞에 없어 입력을 중단했어요.');
 
@@ -500,7 +547,7 @@ export function setupInput(
           }
           const expected = step.targets[0];
           const active = () => !!windows?.isForeground(target) && currentSource();
-          // 커서를 올린 뒤 툴팁이나 다른 창이 나타났으면 그 창을 누르지 않는다.
+          // 커서를 올린 뒤 툴팁이나 다른 창이 나타났으면 그 창을 누르지 않음.
           const canPress = () => {
             const current = windows?.at(gesture.path[0]);
             const needsFocus = i > 0 || (automatic && pending.requireForeground);
@@ -528,7 +575,7 @@ export function setupInput(
           sentMessage =
             gesture.type === 'drag' ? '드래그를 한 번 보냈어요.' : `${name}을 한 번 보냈어요.`;
           if (restorePanel) {
-            // 클릭에 이어 입력할 때는 키보드 포커스를 확인한 뒤 패널을 복원한다.
+            // 클릭에 이어 입력할 때는 키보드 포커스를 확인한 뒤 패널을 복원.
             if (i + 1 < steps.length && !steps[i + 1].pointer) continue;
             await timers.setTimeout(80, undefined, { signal });
           }
@@ -567,7 +614,7 @@ export function setupInput(
       restorePanel = undefined;
       capture = undefined;
       if (pending.batch) sentMessage = `동작 ${sent.length}개를 순서대로 보냈어요.`;
-      // 자동 조작은 재캡처 중에도 Esc로 중지할 수 있어야 한다.
+      // 자동 조작은 재캡처 중에도 Esc로 중지할 수 있어야 함.
       if (automatic || pending.batch) {
         releaseEscape = effect?.releaseEscape;
         effect?.end(true, true);
@@ -605,7 +652,7 @@ export function setupInput(
     }
   }
 
-  // 자동 실행 여부는 Main만 정한다. 미리보기 IPC는 실행 방식과 창 번호만 받는다.
+  // 자동 실행 여부는 Main만 정한다. 미리보기 IPC는 실행 방식과 창 번호만 받음.
   const inputs = {
     captured,
     prepare,

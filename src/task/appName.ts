@@ -1,4 +1,4 @@
-// 앱 이름 필드로 경로, 명령, 실행 인자를 받지 않는다.
+// 앱 이름 필드로 경로, 명령, 실행 인자를 받지 않음.
 export function isAppName(name: unknown): name is string {
   return (
     typeof name === 'string' &&
@@ -12,7 +12,7 @@ export function normalizeAppName(name: string) {
   return name.replace(/[™®]/g, '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
 }
 
-// 띄어쓰기와 한국어 조사는 허용하되, 다른 단어 중간이나 더 긴 판본 번호와 일치시키지 않는다.
+// 띄어쓰기와 한국어 조사는 허용하되, 다른 단어 중간이나 더 긴 판본 번호와 일치시키지 않음.
 export function mentionsApp(request: string, name: string) {
   const key = normalizeAppName(name);
   if (!key) return false;
@@ -38,7 +38,7 @@ const editionWords = [
   ['텐', 'ten'],
 ];
 
-// 앱 이름 끝에 띄어 쓴 ‘투’, ‘two’ 등은 판본을 비교할 때만 숫자로 본다.
+// 앱 이름 끝에 띄어 쓴 ‘투’, ‘two’ 등은 판본을 비교할 때만 숫자로 보기.
 export function editionNumbers(name: string) {
   const numbers: string[] = name.normalize('NFKC').match(/\d+/g) ?? [];
   const suffix = name.trim().match(/\s+(\S+)$/)?.[1];

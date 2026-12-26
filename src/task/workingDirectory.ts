@@ -36,7 +36,7 @@ export async function resolveWorkingDirectory(
       }
     }
 
-    // 실행 직전에 위치를 확인. 잘못된 위치를 홈으로 대체하면 엉뚱한 곳을 수정할 수 있음
+    // 실행 직전에 위치를 확인. 잘못된 위치를 홈으로 대체하면 엉뚱한 곳을 수정할 수 있음.
     const info = await stat(path);
     if (info.isDirectory()) return path;
     if (requested !== null && info.isFile()) return dirname(path);

@@ -72,7 +72,7 @@ export function setupWindowCapture(
     await delay(60, undefined, { signal });
   }
 
-  // 음성 위임은 패널을 열지 않아도 같은 모니터에서 입력 결과를 확인한다.
+  // 음성 위임은 패널을 열지 않아도 같은 모니터에서 입력 결과를 확인.
   async function readDisplay(
     displayId: number,
     signal: AbortSignal,

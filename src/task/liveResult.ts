@@ -54,7 +54,7 @@ function opening(text: string) {
   return space > start.length / 2 ? start.slice(0, space) : start;
 }
 
-// 실패 사유는 그대로 음성에 전달되므로 화면에서 가져온 설명도 같은 한도를 지킨다.
+// 실패 사유는 그대로 음성에 전달되므로 화면에서 가져온 설명도 같은 한도를 지킴.
 export function screenFailure(reason: string, answer: string) {
   const detail = answer.replace(/https?:\/\/\S+/gi, '').trim();
   const message = reason + ' ' + detail;

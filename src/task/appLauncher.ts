@@ -33,7 +33,7 @@ export function createAppLauncher(version: string, run = runCodexTask, ask = ask
       try {
         return await launch(find, signal);
       } finally {
-        // Codex가 정리되면 다음 요청은 실제 창과 프로세스를 다시 확인한다.
+        // Codex가 정리되면 다음 요청은 실제 창과 프로세스를 다시 확인.
         pending.delete(key);
       }
     };
@@ -88,7 +88,7 @@ export function createAppLauncher(version: string, run = runCodexTask, ask = ask
       });
 
       try {
-        // 실행 명령을 허용한 시점부터 검사. Codex가 답변을 늦게 보내도 실제 창이 뜨면 끝낸다.
+        // 실행 명령을 허용한 시점부터 검사. Codex가 답변을 늦게 보내도 실제 창이 뜨면 끝냄.
         const result = await Promise.race([approval, response]);
         signal.throwIfAborted();
         if (result) {

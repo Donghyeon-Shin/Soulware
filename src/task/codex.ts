@@ -42,7 +42,7 @@ const outputSchema = {
   additionalProperties: false,
 };
 
-// Codex가 보고한 순서를 유지한다. 경로를 저장할 때 파일을 다시 열지는 않는다.
+// Codex가 보고한 순서를 유지. 경로를 저장할 때 파일을 다시 열지는 않음.
 function readPaths(paths: unknown, cwd: string) {
   if (!Array.isArray(paths)) return [];
   const saved: string[] = [];
@@ -252,7 +252,7 @@ export function startCodexTask(
             if (!label && !signal.aborted) update({ ...plan, status });
           },
         });
-        // 새 창이 이미 생긴 뒤 창 선택에 답한 경우 또 새 창을 만들지 않는다.
+        // 새 창이 이미 생긴 뒤 창 선택에 답한 경우 또 새 창을 만들지 않음.
         const selected =
           answered?.windowAction === 'newWindow' && answered.targetAppName === targetAppName;
         const app = selected

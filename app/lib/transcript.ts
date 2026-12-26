@@ -84,7 +84,7 @@ export function getTaskContext(
   const recentConversation = history
     .slice(-historyLimit)
     .map(({ speaker, text }) => ({ speaker, text: text.trim() }));
-  // 오래된 결과나 사용자가 말하기 시작한 뒤 도착한 결과는 이번 발화와 연결하지 않는다.
+  // 오래된 결과나 사용자가 말하기 시작한 뒤 도착한 결과는 이번 발화와 연결하지 않음.
   const beforeHistory = history.at(-historyLimit - 1);
   const inContext =
     lastResult &&

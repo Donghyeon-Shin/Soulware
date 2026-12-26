@@ -88,7 +88,7 @@ export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: s
       delegations.delete(previous.id);
       closeQuestion(previous.id);
     }
-    onTaskUpdate(task); // 실행 준비 중 발생한 오류도 같은 경로로 안내한다.
+    onTaskUpdate(task); // 실행 준비 중 발생한 오류도 같은 경로로 안내
     if (task.selectedExecutor) return;
 
     // 정정이나 보충으로 대체된 작업도 cancelled 상태이므로 변경 사유까지 확인
@@ -183,7 +183,7 @@ export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: s
       if (feedback.questionId && (!lastQuestion || event.start_ms >= lastQuestion.startMs)) {
         lastQuestion = { id: feedback.questionId, startMs: event.start_ms };
       }
-      // 응답이 도착한 순서와 관계없이 Live에서 가장 최근에 받은 실행 결과만 이어 쓴다.
+      // 응답이 도착한 순서와 관계없이 Live에서 가장 최근에 받은 실행 결과만 이어 쓰기.
       if (
         feedback.resultId &&
         Number.isFinite(event.start_ms) &&

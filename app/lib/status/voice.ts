@@ -36,7 +36,7 @@ export function voiceEvent(
   if (phase === 'connecting') return '마이크 연결 완료 · GPT-Live 연결 중';
   if (phase !== 'idle') return liveLabels[phase].state;
 
-  // 대기로 돌아온 이유는 직전 단계에 따라 달라진다.
+  // 대기로 돌아온 이유는 직전 단계에 따라 달라짐.
   if (previous === 'demo') return `데모 종료 · ${duration}`;
   if (previous === 'closing' || previous === 'connected') {
     const reason = error ? `오류 · ${error}` : '라이브 종료';

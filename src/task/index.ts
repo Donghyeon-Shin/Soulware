@@ -4,7 +4,7 @@ import type { Task, TaskAnalysis, TaskReport, TaskStatus, TaskUpdate } from './t
 
 export const codexConcurrency = 2; // Codex 비동기 처리 가능 수 (조절 가능)
 
-// 실행기를 호출하지 않고 처리한 위임도 배포 모드에서 음성으로 답할 수 있게 한다.
+// 실행기를 호출하지 않고 처리한 위임도 배포 모드에서 음성으로 답할 수 있게 함.
 export function managerReport(task: Task): TaskReport {
   const { id, number, status, changedBy, analysis, question, result, error } = task;
   return {
@@ -187,7 +187,7 @@ export function createTaskManager(onStatusChange?: () => void) {
     const source = list()[target - 1];
     if (source?.status !== 'failed') return;
     const prior = source.analysis;
-    // Codex 재시도는 앱 실행에만 허용한다. 이전 파일 작업이나 명령은 반복하지 않는다.
+    // Codex 재시도는 앱 실행에만 허용. 이전 파일 작업이나 명령은 반복하지 않음.
     if (
       analysis.intent === 'retry' &&
       (analysis.executor === 'codex' || analysis.executor === 'computerUse') &&
@@ -199,7 +199,7 @@ export function createTaskManager(onStatusChange?: () => void) {
       return source;
     if (analysis.executor !== 'computerUse') return;
     if (prior?.executor === 'computerUse' && prior.screenMode) return source;
-    // 분석에서 멈춘 요청에는 복원할 실행 계획이 없다. 이번 분석이 원문을 다시 해석한다.
+    // 분석에서 멈춘 요청에는 복원할 실행 계획이 없음. 이번 분석이 원문을 다시 해석.
     if (analysis.intent === 'retry' && !source.analysis && source.originalRequest?.trim())
       return source;
   }
@@ -264,14 +264,14 @@ export function createTaskManager(onStatusChange?: () => void) {
     ) {
       const number = analysis.targetTaskNumber;
       const prior = number ? list()[number - 1] : undefined;
-      // Live가 직접 답한 대화에는 위임 번호가 없다. 완료된 LLM 답변을 고칠 땐 원문도 참고한다.
+      // Live가 직접 답한 대화에는 위임 번호가 없음. 완료된 LLM 답변을 고칠 땐 원문도 참고.
       if (number === null && task.recentConversation.some((line) => line.speaker === 'AI'))
         analysis = { ...analysis, intent: 'new' };
       else if (prior?.executor === 'llm' && prior.status === 'completed' && prior.result?.trim())
         analysis = { ...analysis, intent: 'followUp' };
     }
 
-    // 원래 실행 계획만 복원하고 승인과 실행 상태는 새 작업에서 다시 확인한다.
+    // 원래 실행 계획만 복원하고 승인과 실행 상태는 새 작업에서 다시 확인.
     if (analysis.intent === 'retry') {
       const source = retrySource(analysis, task.number);
       if (!source) {
@@ -285,7 +285,7 @@ export function createTaskManager(onStatusChange?: () => void) {
           targetTaskNumber: source.number,
         };
     }
-    // 완료된 창 이동의 폭이나 방향을 정정하면 새 승인으로 이어갈 후속 이동이다.
+    // 완료된 창 이동의 폭이나 방향을 정정하면 새 승인으로 이어갈 후속 이동.
     if (analysis.intent === 'correct' && analysis.windowMove && analysis.targetTaskNumber) {
       const prior = list()[analysis.targetTaskNumber - 1];
       if (
@@ -297,7 +297,7 @@ export function createTaskManager(onStatusChange?: () => void) {
         analysis = { ...analysis, intent: 'followUp' };
       }
     }
-    // 사용자가 창 선택·모니터 이동을 마쳤다고 답한 경우 원래 작업 범위를 유지한다.
+    // 사용자가 창 선택·모니터 이동을 마쳤다고 답한 경우 원래 작업 범위를 유지.
     const windowRequest = waiting?.analysis;
     if (
       analysis.intent === 'clarify' &&
@@ -320,7 +320,7 @@ export function createTaskManager(onStatusChange?: () => void) {
       ? update(id, { status: 'completed', result: overview })
       : applyIntent(current, analysis);
     if (!waiting || !result || result.status === 'cancelled') return result;
-    // 대상이 이미 종료되는 등 답변을 반영하지 못했다면 기존 질문을 유지
+    // 대상이 이미 종료되는 등 답변을 반영하지 못했다면 기존 질문을 유지.
     if (result.status === 'clarifying' && analysis.intent !== 'unknown') return result;
 
     // “어느 작업을 취소할까?”에 답하면 취소 대상과 질문을 남긴 위임이 다를 수 있음

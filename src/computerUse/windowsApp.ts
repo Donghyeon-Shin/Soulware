@@ -17,7 +17,8 @@ export type AppWindow = {
   foreground: boolean;
 };
 
-// 실행 파일의 제품명과 설명을 읽는다. 문서 이름이나 브라우저 탭 제목은 앱 식별에 쓰지 않는다.
+// 실행 파일의 제품명과 설명을 읽음.
+// 문서 이름이나 브라우저 탭 제목은 앱 식별에 쓰지 않음.
 function createProductReader() {
   const version = koffi.load('version.dll');
   const size = version.func('uint32_t __stdcall GetFileVersionInfoSizeW(str16, void *)');
@@ -95,7 +96,8 @@ export function createWindowsApp() {
   const wait = kernel.func('uint32_t __stdcall WaitForSingleObject(uintptr_t, uint32_t)');
   const productNames = createProductReader();
 
-  // 일부 스토어 앱은 ApplicationFrameHost가 창을 표시한다. 실제 앱의 CoreWindow 소유 프로세스도 대조한다.
+  // 일부 스토어 앱은 ApplicationFrameHost가 창을 표시.
+  // 실제 앱의 CoreWindow 소유 프로세스도 대조.
   const classBuffer = Buffer.alloc(128);
   function contentPid(root: number) {
     const size = className(root, classBuffer, 64);
@@ -112,10 +114,10 @@ export function createWindowsApp() {
     if (extended & (0x80 | 0x08000000)) return; // WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE
     const appWindow = !!(extended & 0x40000); // WS_EX_APPWINDOW
     const ownerRoot = getWindow(root, 4); // GW_OWNER
-    // 최초 후보는 독립된 창만, 조작 후에는 같은 앱이 직접 연 대화창도 포함한다.
+    // 최초 후보는 독립된 창만, 조작 후에는 같은 앱이 직접 연 대화창도 포함.
     if (!appWindow && ownerRoot && ownerRoot !== appRoot) return;
     const hidden = !visible(root);
-    // 트레이로 닫힌 앱 중 독립적인 작업 표시줄 창만 복원한다. 숨은 내부 창은 제외한다.
+    // 트레이로 닫힌 앱 중 독립적인 작업 표시줄 창만 복원. 숨은 내부 창은 제외.
     if (hidden) {
       if (!appWindow || ownerRoot) return;
       const box = new Int32Array(4);
@@ -143,7 +145,8 @@ export function createWindowsApp() {
     const windows: AppWindow[] = [];
     if (!('pid' in target) && !target.length) return { windows, running: false };
 
-    // 트레이에만 남아 창이 없는 경우도 구분한다. 실행 파일별 판정은 이번 조회에서만 공유.
+    // 트레이에만 남아 창이 없는 경우도 구분.
+    // 실행 파일별 판정은 이번 조회에서만 공유.
     const ids = new Uint32Array(8192);
     const used = new Uint32Array(1);
     if (!processes(ids, ids.byteLength, used) || used[0] >= ids.byteLength)
@@ -165,14 +168,14 @@ export function createWindowsApp() {
       }
       const file = buffer.toString('utf16le', 0, length[0] * 2);
       if (!/^[a-z]:\\/i.test(file)) continue;
-      // Codex가 찾은 후보는 해당 PID의 실제 실행 파일명으로만 검증한다.
+      // Codex가 찾은 후보는 해당 PID의 실제 실행 파일명으로만 검증.
       if ('pid' in target) {
         if (basename(file).toLowerCase() === target.executable.toLowerCase()) matched.add(pid);
         continue;
       }
       if (!files.has(file)) {
         const executable = basename(file).replace(/\.exe$/i, '');
-        // 런처와 업데이트 도구가 본 앱과 같은 제품명을 쓰는 경우가 있다.
+        // 런처와 업데이트 도구가 본 앱과 같은 제품명을 쓰는 경우가 있음.
         const helper = /(?:launcher|crashhandler|crashreporter|updater|unins\d*|setup)$/i.test(
           executable,
         );
@@ -199,7 +202,7 @@ export function createWindowsApp() {
     return { windows: includeHidden || !displayed.length ? windows : displayed, running: true };
   }
 
-  // 동일한 창에 정상 종료를 한 번 요청하고, 창이 가려져도 프로세스 핸들로 종료를 확인한다.
+  // 동일한 창에 정상 종료를 한 번 요청하고, 창이 가려져도 프로세스 핸들로 종료를 확인.
   async function closeApp(
     target: AppWindow,
     bounds: Rectangle,

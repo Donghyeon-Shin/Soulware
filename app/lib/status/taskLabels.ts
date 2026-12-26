@@ -40,7 +40,7 @@ const activeStatuses: TaskStatus[] = [
   'clarifying',
 ];
 
-// 진행 중인 작업이 하나면 도구 이름을, 여러 개면 상태별 개수를 표시한다.
+// 진행 중인 작업이 하나면 도구 이름을, 여러 개면 상태별 개수를 표시.
 export function taskActivity(tasks: readonly { status: TaskStatus; executor?: TaskExecutor }[]) {
   const active = tasks.filter(
     ({ status }) => status === 'pending' || activeStatuses.includes(status),

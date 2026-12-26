@@ -8,7 +8,7 @@ export default function ApprovalSettings() {
   const [error, setError] = useState('');
   const toggle = useRef<HTMLButtonElement>(null);
 
-  // 패널을 다시 열어도 Main에서 확인한 값만 표시한다.
+  // 패널을 다시 열어도 Main에서 확인한 값만 표시
   async function syncSetting(next?: boolean) {
     setPending(true);
     try {

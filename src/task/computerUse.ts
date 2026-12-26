@@ -17,7 +17,7 @@ import { prepareApp, type ReadyApp, type ResolveMissingApp } from '../computerUs
 import { screenFailure } from './liveResult.ts';
 import type { TaskAnalysis } from './types';
 
-// 화면 판단에 남기는 최근 이력 길이. 실행 횟수를 제한하지 않는다.
+// 화면 판단에 남기는 최근 이력 길이. 실행 횟수를 제한하지 않음.
 const historySize = 12;
 
 type ScreenRequest = {
@@ -64,7 +64,7 @@ function movedAsRequested(direction: NonNullable<TaskAnalysis['windowMove']>, re
 }
 
 function encodeScreen({ rgba, width, height }: ScreenFrame) {
-  // Canvas 미리보기용 RGBA를 보존하고 Windows nativeImage용 BGRA로 복사한다.
+  // Canvas 미리보기용 RGBA를 보존하고 Windows nativeImage용 BGRA로 복사.
   const bitmap = Buffer.from(new Uint8Array(rgba));
   for (let i = 0; i < bitmap.length; i += 4) {
     const red = bitmap[i];
@@ -75,7 +75,7 @@ function encodeScreen({ rgba, width, height }: ScreenFrame) {
   return Uint8Array.from(png).buffer;
 }
 
-// 화면 배치가 바뀔 수 있는 입력까지 보낸 뒤 다음 좌표는 새 화면에서 판단한다.
+// 화면 배치가 바뀔 수 있는 입력까지 보낸 뒤 다음 좌표는 새 화면에서 판단.
 function untilScreenChange(actions: ComputerAction[]) {
   for (const [i, action] of actions.entries()) {
     if (i && (action.type === 'screenshot' || action.type === 'wait')) return actions.slice(0, i);
@@ -126,14 +126,14 @@ export function setupComputerUse(
     active = controller;
     let watchingEscape = false;
 
-    // 분석 중에는 작업이, 입력 중에는 기존 커서 효과가 Esc를 담당한다.
+    // 분석 중에는 작업이, 입력 중에는 기존 커서 효과가 Esc를 담당.
     function releaseEscape() {
       if (watchingEscape) globalShortcut.unregister('Escape');
       watchingEscape = false;
     }
 
     function blocked(reason: BlockReason, error: string): ComputerUseOutcome {
-      // 재시도는 새 캡처에서 판단한다. 좌표, 키 입력 원문, 승인 정보는 넘기지 않는다.
+      // 재시도는 새 캡처에서 판단. 좌표, 키 입력 원문, 승인 정보는 넘기지 않음.
       const screenSteps = steps.map(({ before, sent, message }) => ({
         before,
         sent: sent.map(({ type }) => ({ type })),
@@ -222,7 +222,7 @@ export function setupComputerUse(
         }
         if (app && app.foreground(!!review)?.root !== target?.root)
           return blocked('window', '화면을 분석하는 동안 대상 창이 바뀌어 작업을 중단했어요.');
-        // 창 이동은 드래그 한 번과 같은 창의 실측 결과로만 완료할 수 있다.
+        // 창 이동은 드래그 한 번과 같은 창의 실측 결과로만 완료할 수 있음.
         if (request.windowMove && ('answer' in result || result.actions[0]?.type !== 'drag'))
           return blocked('analysis', '창을 옮길 드래그 위치를 확인하지 못해 조작하지 않았어요.');
         if ('answer' in result) {
@@ -251,7 +251,7 @@ export function setupComputerUse(
             '같은 위치를 다시 클릭하려고 해서 멈췄어요. 대상이 열렸는지 확인해 주세요.',
           );
         lastWindow = title;
-        // 같은 관찰과 같은 동작이 되풀이되는 순환을 막는다. 이전 위임의 입력은 포함하지 않는다.
+        // 같은 관찰과 같은 동작이 되풀이되는 순환을 막는다. 이전 위임의 입력은 포함하지 않음.
         const repeats = recentActions.filter(
           (item) =>
             item.title === title &&
@@ -262,7 +262,7 @@ export function setupComputerUse(
         if (repeats >= 3)
           return blocked('limit', '같은 창에서 비슷한 동작이 세 번 반복되어 멈췄어요.');
 
-        // 설정은 매 단계 다시 확인한다. 입력할 창 선택과 Esc 중지 가능 여부는 별도로 확인한다.
+        // 설정은 매 단계 다시 확인. 입력할 창 선택과 Esc 중지 가능 여부는 별도로 확인.
         const alwaysAllow = isAlwaysAllowed();
         let approvalReason: string | undefined;
         if (!alwaysAllow && input.batch) approvalReason = '순서대로 실행할 동작을 확인해 주세요.';
@@ -323,11 +323,11 @@ export function setupComputerUse(
         recentActions.push({ title, fact: result.before?.fact, actions: receipt.sent });
         if (recentActions.length > historySize) recentActions.shift();
         review = receipt;
-        // 이번 위임 안에서만 조작 직전의 관찰과 실제 전송한 입력을 이어간다.
+        // 이번 위임 안에서만 조작 직전의 관찰과 실제 전송한 입력을 이어감.
         steps.push({ before: result.before, sent: receipt.sent, message: receipt.message });
-        // 처음 확인한 사실은 읽음 표시처럼 조작 뒤 사라질 수 있으므로 오래된 이력 중에서도 보존한다.
+        // 처음 확인한 사실은 읽음 표시처럼 조작 뒤 사라질 수 있으므로 오래된 이력 중에서도 보존.
         if (steps.length > historySize) steps.splice(steps[0].before?.matched ? 1 : 0, 1);
-        // 단순 창 이동은 Windows가 확인한 결과로 끝낸다. 같은 드래그를 다시 제안하지 않는다.
+        // 단순 창 이동은 Windows가 확인한 결과로 끝낸다. 같은 드래그를 다시 제안하지 않음.
         if (request.windowMove && receipt.sent[0]?.type === 'drag') {
           if (movedAsRequested(request.windowMove, receipt))
             return { kind: 'done', result: receipt.message };
@@ -341,7 +341,7 @@ export function setupComputerUse(
       return { kind: 'cancelled' };
     }
 
-    // 정정이나 Esc 직후 다음 작업이 시작될 수 있어 늦은 응답은 무시한다.
+    // 정정이나 Esc 직후 다음 작업이 시작될 수 있어 늦은 응답은 무시.
     return new Promise((resolve) => {
       function finish(outcome: ComputerUseOutcome) {
         if (active !== controller) return;

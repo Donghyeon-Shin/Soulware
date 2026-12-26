@@ -120,7 +120,7 @@ app.whenReady().then(() => {
   win.webContents.on('render-process-gone', () => codexCheck?.abort());
   win.once('closed', () => codexCheck?.abort());
 
-  // 수동 미리보기와 음성 위임이 서로의 캡처 및 입력 제안을 덮어쓰지 않게 한다.
+  // 수동 미리보기와 음성 위임이 서로의 캡처 및 입력 제안을 덮어쓰지 않게 함.
   const devMode = !app.isPackaged && !!devURL;
   function isPreviewFrame(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
     return devMode && isAppFrame(event) && !computerUse.busy();
@@ -180,7 +180,7 @@ app.whenReady().then(() => {
   let taskController = new AbortController();
   let taskUpdate: NodeJS.Immediate | undefined;
 
-  // 연달아 바뀌는 상태는 마지막 목록 하나로 표시와 자세를 함께 갱신한다.
+  // 연달아 바뀌는 상태는 마지막 목록 하나로 표시와 자세를 함께 갱신.
   function scheduleTaskUpdate() {
     taskUpdate ??= setImmediate(() => {
       taskUpdate = undefined;

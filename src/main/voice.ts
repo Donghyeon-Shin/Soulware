@@ -13,7 +13,7 @@ const greetingStyles = [
 ];
 let lastGreeting = '';
 
-// 대화 기록을 저장하지 않고, 새 세션마다 인사 분위기만 바꾼다.
+// 대화 기록을 저장하지 않고, 새 세션마다 인사 분위기만 바꿈.
 export function createVoiceInstructions() {
   const choices = greetingStyles.filter((style) => style !== lastGreeting);
   lastGreeting = choices[Math.floor(Math.random() * choices.length)];
@@ -51,7 +51,7 @@ const voiceInstructions = [
   '새 질문, 작업 정정, 취소가 들어오면 맞장구를 생략하고 아래 위임 규칙을 따른다.',
   '이전 답변은 사용자가 이어 달라고 할 때만 재개하고, 새 요청에는 그 내용만 답한다.',
 
-  // GPT-Live는 대화와 작업 요청만 구분한다.
+  // GPT-Live는 대화와 작업 요청만 구분
   '\nDelegation policy',
   'Backend tools',
   '- 모든 작업 요청은 Soulware 작업 관리자에게 위임한다. 실행 가능 여부, 추가 질문, 도구 선택은 작업 관리자에게 맡긴다.',
@@ -93,7 +93,7 @@ const voiceInstructions = [
   '작업 관리자가 취소 완료를 알려주면 대화 분위기에 맞춰 네 말투로 짧게 한 번만 전한다. 같은 표현을 연달아 쓰지 않고, 이 안내를 다시 위임하지 않는다.',
   '“지금 작업 중이야?”처럼 맡긴 일의 진행 상황을 물으면 위임하고, 작업 관리자가 보낸 상태만 짧게 전한다. 작업 결과나 진행률을 추측하거나 이 안내를 다시 위임하지 않는다.',
 
-  // 작업 관리자가 보낸 질문과 친구의 답을 중계한다.
+  // 작업 관리자가 보낸 질문과 친구의 답을 중계
   '\nClarification policy',
   '“확인 질문”으로 시작하는 안내나 추가 확인 대기 상태가 오면, 후보 이름과 필요한 조건을 살려 친구에게 한 번 묻고 답을 기다린다. 안내 제목은 읽지 않는다. 질문에 직접 답하거나 다시 위임하거나 실행을 약속하지 않는다.',
   '확인 질문에 대한 답은 “응”, “아니”, “두 번째”, “자료 폴더”처럼 짧아도 들은 그대로 즉시 한 번 위임한다. 실행 승인으로 해석하지 않는다.',

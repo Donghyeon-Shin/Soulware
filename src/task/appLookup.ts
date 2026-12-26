@@ -9,7 +9,7 @@ import { editionNumbers, isAppName, matchesAppName, normalizeAppName } from './a
 
 type AppCandidate = { product: string; aliases: string[] };
 
-// 시작 메뉴 한 항목에서 확인한 표시 이름과 실행 파일명만 연결한다.
+// 시작 메뉴 한 항목에서 확인한 표시 이름과 실행 파일명만 연결.
 export function matchStartApp(
   names: readonly string[],
   entries: { Name: string; Executable: string }[],
@@ -48,7 +48,7 @@ export async function lookupStartApp(names: readonly string[], signal: AbortSign
   }
 }
 
-// 사용자 발화와 대조할 제품명과 통용 표기만 반환한다. 앱을 실행하거나 창을 전환하지 않는다.
+// 사용자 발화와 대조할 제품명과 통용 표기만 반환. 앱을 실행하거나 창을 전환하지 않음.
 export function createAppCandidateLookup(version: string, run = runCodexTask) {
   return async (
     names: readonly string[],
@@ -119,7 +119,7 @@ export const processSchema = {
 export const processInstructions =
   '이미 실행 중이면 조회로 확인한 실제 앱 창의 프로세스 ID(pid)와 경로 없는 실행 파일명(executable, .exe 포함)을 반환해. 런처, 업데이트 도구, 브라우저 탭 제목은 근거로 쓰지 마. 같은 제품과 판본을 확정하지 못하거나 후보가 여러 개면 둘 다 null로 둬.';
 
-// Codex의 답은 명령으로 실행하지 않고 Windows에서 다시 찾을 후보로만 사용한다.
+// Codex의 답은 명령으로 실행하지 않고 Windows에서 다시 찾을 후보로만 사용.
 export function verifyProcess(text: string, spoken: string, find: FindApp) {
   const invalid = {
     error: 'Codex 앱 조회 결과에서 실행 파일명과 프로세스 ID를 확인하지 못했어요.',

@@ -44,6 +44,7 @@ const windows = {
   FindWindowExW: () => 0,
   WindowFromPhysicalPoint: mock.fn(() => 1),
   GetAncestor: () => 2,
+  GetShellWindow: () => 0,
   GetWindowThreadProcessId: (_, pid) => (pid[0] = process.pid + 1),
   GetClassNameW: () => 0,
   GetWindowRect: (_, bounds) => {
@@ -584,6 +585,114 @@ winTest('화면 분석 중 바뀐 창은 새 좌표가 맞아도 자동 클릭�
   const reply = runAuto(id);
   await advanceInput(t);
   assert.match((await reply).message, /캡처 시점/);
+  assert.equal(send.mock.callCount(), 0);
+});
+
+function desktopFixture(t, worker = false) {
+  const root = worker ? 11 : 10;
+  const icons = 13;
+  t.mock.method(windows, 'GetShellWindow', () => 10);
+  t.mock.method(windows, 'FindWindowExW', (parent, after, name) => {
+    if (worker && !parent && !after && name === 'WorkerW') return root;
+    if (parent === root && name === 'SHELLDLL_DefView') return 12;
+    if (parent === 12 && name === 'SysListView32') return icons;
+    return 0;
+  });
+  t.mock.method(windows, 'IsWindowVisible', (hwnd) => hwnd === icons);
+  t.mock.method(windows, 'GetAncestor', (hwnd) => (hwnd === icons || hwnd === 14 ? root : hwnd));
+  t.mock.method(windows, 'GetForegroundWindow', () => root);
+  if (worker)
+    t.mock.method(windows, 'GetWindowTextW', (hwnd, data) =>
+      hwnd === root ? 0 : data.write('테스트 창', 'utf16le') / 2,
+    );
+  return t.mock.method(windows, 'WindowFromPhysicalPoint', () => icons);
+}
+
+for (const worker of [false, true]) {
+  winTest(
+    '다른 창의 사각형과 겹쳐도 실제 대상이 바탕화면이면 더블 클릭한다 · ' +
+      (worker ? 'WorkerW' : '셸'),
+    async (t) => {
+      desktopFixture(t, worker);
+      // 창 2의 사각형은 화면 전체지만 이 좌표에서 입력을 받는 건 아이콘 목록이다.
+      const { prepare, runAuto, recapture } = setupTask(t);
+      const offer = await prepare(doubleClick);
+      const reply = await finishBatch(t, runAuto(offer.id));
+      assert.match(reply.message, /더블 클릭/);
+      assert.deepEqual(
+        mouseEvents().map((event) => event.flags),
+        [0xc001, 2, 4, 2, 4],
+      );
+      assert.equal(recapture.mock.callCount(), 1);
+    },
+  );
+}
+
+winTest('바탕화면 아이콘 목록을 키보드 대상으로 추가하지 않는다', async (t) => {
+  desktopFixture(t);
+  const { prepare } = setupTask(t);
+  assert.deepEqual((await prepare(enter)).windows, ['테스트 창']);
+});
+
+winTest('일반 창 목록을 가져오지 못해도 따로 확인한 바탕화면을 클릭한다', async (t) => {
+  desktopFixture(t);
+  sources.mock.mockImplementationOnce(async () => {
+    throw new Error('창 조회 실패');
+  });
+  const { prepare, runAuto } = setupTask(t);
+  const reply = await finishBatch(t, runAuto((await prepare()).id));
+  assert.match(reply.message, /왼쪽 클릭/);
+  assert.equal(send.mock.callCount(), 3);
+});
+
+winTest('실행 대기 중 다른 창이 바탕화면을 실제로 가리면 이동 전에 멈춘다', async (t) => {
+  const hit = desktopFixture(t);
+  const { prepare, runAuto, recapture } = setupTask(t);
+  const result = runAuto((await prepare(doubleClick)).id);
+  hit.mock.mockImplementation(() => 2);
+  assert.match((await finishBatch(t, result)).message, /가려졌/);
+  assert.equal(send.mock.callCount(), 0);
+  assert.equal(recapture.mock.callCount(), 0);
+});
+
+for (const press of [1, 2]) {
+  winTest(
+    `바탕화면 더블 클릭 중 ${press}번째 누르기 직전에 다른 창이 나타나면 멈춘다`,
+    async (t) => {
+      const hit = desktopFixture(t);
+      const { prepare, runAuto } = setupTask(t);
+      const result = runAuto((await prepare(doubleClick)).id);
+      await advance(t, 800);
+      if (press === 2) await advance(t, 80, 48);
+      hit.mock.mockImplementation(() => 2);
+      assert.match((await finishBatch(t, result)).message, /완료하지 못했어요/);
+      assert.deepEqual(
+        mouseEvents().map((event) => event.flags),
+        press === 1 ? [0xc001] : [0xc001, 2, 4],
+      );
+    },
+  );
+}
+
+winTest('캡처 뒤 다른 자식 창이 바탕화면 아이콘 자리를 차지하면 누르지 않는다', async (t) => {
+  const hit = desktopFixture(t);
+  sources.mock.mockImplementationOnce(async () => []);
+  const { prepare, runAuto } = setupTask(t);
+  hit.mock.mockImplementation(() => 14);
+  const offer = await prepare();
+  assert.match((await finishBatch(t, runAuto(offer.id))).message, /아이콘 영역/);
+  assert.equal(send.mock.callCount(), 0);
+});
+
+winTest('셸과 다른 프로세스의 아이콘 목록을 바탕화면으로 인정하지 않는다', async (t) => {
+  desktopFixture(t, true);
+  t.mock.method(
+    windows,
+    'GetWindowThreadProcessId',
+    (hwnd, pid) => (pid[0] = process.pid + (hwnd === 10 ? 1 : 2)),
+  );
+  const { prepare } = setupTask(t);
+  assert.match((await prepare()).reason, /외부 창/);
   assert.equal(send.mock.callCount(), 0);
 });
 

@@ -72,7 +72,8 @@ export function useLiveSession(
     function stopPlayback() {
       if (!peer.ontrack) return;
       peer.ontrack = null;
-      // 재생 종료 시 입과 표정이 함께 초기화된다. 트랙이 오기 전에는 표정만 초기화한다.
+      // 재생 종료 시 입과 표정이 함께 초기화.
+      // 트랙이 오기 전에는 표정만 초기화.
       if (playback) playback.stop();
       else window.liveSession.setExpression(defaultExpression);
       playback = undefined;
@@ -126,7 +127,7 @@ export function useLiveSession(
     };
 
     async function registerTask(id: string, offsetMs: number) {
-      // 같은 위임은 한 번만 등록하고, 실패한 위임은 원래 시각으로 재시도한다.
+      // 같은 위임은 한 번만 등록하고, 실패한 위임은 원래 시각으로 재시도
       const existing = delegations.get(id);
       if (existing && !existing.failed) return;
       const range = existing ?? { afterMs: lastDelegationMs, offsetMs, failed: false };
@@ -134,7 +135,7 @@ export function useLiveSession(
       delegations.set(id, range);
       lastDelegationMs = Math.max(lastDelegationMs, range.offsetMs);
 
-      // 위임 이벤트보다 늦게 도착하는 마지막 자막 조각을 잠시 기다린다.
+      // 위임 이벤트보다 늦게 도착하는 마지막 자막 조각을 잠시 기다림.
       await new Promise((resolve) => window.setTimeout(resolve, 400));
       if (disposed || !track.enabled) return;
       const context = getTaskContext(
@@ -150,7 +151,7 @@ export function useLiveSession(
           (part) =>
             part.speaker === '나' && part.startMs > range.afterMs && part.startMs <= range.offsetMs,
         );
-        // 사용자 발화 없이 질문 자체를 다시 위임해도 반복해서 묻지 않는다.
+        // 사용자 발화 없이 질문 자체를 다시 위임해도 반복해서 묻지 않음.
         if (!userParts.length) return;
         if (userParts.some((part) => part.startMs > lastQuestion.startMs && part.text.trim())) {
           lastQuestionId = lastQuestion.id;
@@ -179,7 +180,7 @@ export function useLiveSession(
           : undefined;
       onEvent(`${title} 등록 · 분석 중 · ${history}`, { id: task.id, preview });
 
-      // 각 위임은 독립적으로 분석한다. 먼저 등록된 작업의 응답을 기다리지 않는다.
+      // 각 위임은 독립적으로 분석. 먼저 등록된 작업의 응답을 기다리지 않음.
       feedback.trackTask(task.id, id);
       const reports = await window.liveSession
         .analyzeTask(task.id, lastQuestionId)
@@ -294,7 +295,7 @@ export function useLiveSession(
   }, [stream, stopMicrophone, onTranscript, onEvent]);
 
   function stop() {
-    // 연결 중에는 종료 콜백 등록을 기다리지 않고 스트림을 비워 위의 정리 함수를 실행한다.
+    // 연결 중에는 종료 콜백 등록을 기다리지 않고 스트림을 비워 위의 정리 함수를 실행.
     if (status === 'connecting') return stopMicrophone();
     stopSession.current?.();
   }

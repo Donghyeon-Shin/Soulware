@@ -72,7 +72,7 @@ type TurnResult =
   | { status: 'cancelled' | 'approvalRequired' };
 type ServerResult = CodexLoginStatus | TurnResult;
 
-// 로그인 확인 버튼에서는 작업을 전달하지 않아 계정 확인 후 바로 종료한다.
+// 로그인 확인 버튼에서는 작업을 전달하지 않아 계정 확인 후 바로 종료.
 export async function checkCodexLogin(
   version: string,
   signal: AbortSignal,
@@ -81,7 +81,7 @@ export async function checkCodexLogin(
   return typeof result === 'string' ? result : 'failed';
 }
 
-// 읽기 전용으로 시작하고, 추가 권한은 사용자가 검토한 범위만 허용한다.
+// 읽기 전용으로 시작하고, 추가 권한은 사용자가 검토한 범위만 허용.
 export async function runCodexTask(version: string, task: CodexTask, signal: AbortSignal) {
   if (!isAbsolute(task.cwd) || !task.instruction.trim()) return { status: 'failed' } as const;
   const result = await requestCodex(version, signal, task);
@@ -115,7 +115,7 @@ function runAppServer(
 
   return new Promise((resolve) => {
     const server = childProcess.spawn(executable, ['app-server', '--stdio'], {
-      cwd: homedir(), // 조회 대상 폴더는 thread/start에서만 지정한다.
+      cwd: homedir(), // 조회 대상 폴더는 thread/start에서만 지정.
       env: codexEnv(),
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'ignore'],
@@ -175,7 +175,7 @@ function runAppServer(
 
     function handleMessage(line: string) {
       const { id, method, params, result, error } = JSON.parse(line);
-      // 응답 ID는 Main에서만 관리한다. 취소되거나 회수된 요청에는 답하지 않는다.
+      // 응답 ID는 Main에서만 관리. 취소되거나 회수된 요청에는 답하지 않음.
       if (method && id != null) {
         if (!task || !method.endsWith('/requestApproval')) return finish('failed');
         if (!askApproval) return finish({ status: 'approvalRequired' });

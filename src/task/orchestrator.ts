@@ -15,7 +15,7 @@ type OrchestratorOptions = CodexOptions & {
   prepareLookup: ReturnType<typeof createAppLookup>;
 };
 
-// 최초 상태는 분석 응답에 포함하고 이후 진행 상황과 결과는 onUpdate로 전달한다.
+// 최초 상태는 분석 응답에 포함하고 이후 진행 상황과 결과는 onUpdate로 전달.
 export function startOrchestrator(
   manager: ReturnType<typeof createTaskManager>,
   task: Task,
@@ -54,7 +54,7 @@ function computerUseReport(task: Task): TaskReport {
   };
 }
 
-// 화면 입력과 재확인을 마친 결과만 작업 상태로 반영한다.
+// 화면 입력과 재확인을 마친 결과만 작업 상태로 반영.
 function decideTaskUpdate(outcome: ComputerUseOutcome): TaskUpdate {
   switch (outcome.kind) {
     case 'done':
@@ -99,12 +99,12 @@ function startComputerUseTask(
     });
   const { signal, source } = started;
   const prior = analysis.intent === 'retry' ? source : undefined;
-  // 명시적으로 참조한 화면 작업의 답변만 다음 판단에 보낸다. 이전 캡처나 입력 좌표는 넘기지 않는다.
+  // 명시적으로 참조한 화면 작업의 답변만 다음 판단에 보낸다. 이전 캡처나 입력 좌표는 넘기지 않음.
   const previousResult =
     analysis.intent === 'followUp' && source?.executor === 'computerUse'
       ? source.result
       : undefined;
-  // 같은 앱의 추가 이동에만 앞서 Windows에서 확인한 이동 방향과 거리를 알려 준다.
+  // 같은 앱의 추가 이동에만 앞서 Windows에서 확인한 이동 방향과 거리를 알려 줌.
   const previousMove =
     analysis.intent === 'followUp' &&
     analysis.windowMove &&
@@ -143,8 +143,8 @@ function startComputerUseTask(
     }
   }
 
-  // Windows에서 이름으로 찾지 못할 때만 Codex에 앱 이름을 넘긴다.
-  // 기존 창에서의 작업이나 창 선택 답변으로는 새 앱을 열지 않는다.
+  // Windows에서 이름으로 찾지 못할 때만 Codex에 앱 이름을 넘김.
+  // 기존 창에서의 작업이나 창 선택 답변으로는 새 앱을 열지 않음.
   const { targetApp, targetAppName, windowAction, windowMove } = analysis;
   const useForeground =
     (answered?.executor === 'computerUse' || answered?.analysis?.windowAction === 'newWindow') &&
@@ -154,7 +154,7 @@ function startComputerUseTask(
   const names = targetApp && targetAppName ? appNames(targetApp, targetAppName) : [];
   if (targetApp && targetAppName && screenMode !== 'describe') {
     const allowLaunch = windowAction === 'prepare' && !windowMove && !useForeground;
-    // 판본을 생략한 별칭은 같은 세션에서 확인한 제품에만 연결한다. 새 실행에는 쓰지 않는다.
+    // 판본을 생략한 별칭은 같은 세션에서 확인한 제품에만 연결. 새 실행에는 쓰지 않음.
     const missingEdition = !editionNumbers(targetApp) && names.length === 1;
     const product = normalizeAppName(targetAppName);
     if (!allowLaunch && missingEdition && manager.verifiedApps.has(product)) {
