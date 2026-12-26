@@ -10,6 +10,7 @@ import { analyzeTask } from '../src/task/analyze.ts';
 import { codexReport, startCodexTask } from '../src/task/codex.ts';
 import { createTaskManager } from '../src/task/index.ts';
 import { llmReport, startLlmTask } from '../src/task/llm.ts';
+import { startOrchestrator } from '../src/task/orchestrator.ts';
 
 const plan = { executor: 'codex', instruction: '다운로드 폴더에서 PDF 개수 조회' };
 
@@ -259,6 +260,39 @@ function codexSession() {
   };
   return { manager: createTaskManager(), session, options, reports };
 }
+
+test('오케스트레이터는 Codex의 최초 보고와 경로 확인 질문을 같은 위임으로 연결한다', async (t) => {
+  const { manager, options, reports } = codexSession();
+  const task = requestAt(manager, '자료 폴더 확인', 'documents/자료');
+  // 폴더 확인 단계에서 멈춰 실제 Codex를 시작하지 않는다.
+  const resolveCwd = t.mock.fn(async () => undefined);
+  const execution = startOrchestrator(manager, task, { ...options, resolveCwd });
+  assert.equal(execution.task, manager.get(task.id));
+  assert.equal(execution.report.selectedExecutor, 'codex');
+  assert.equal(execution.report.status, 'running');
+  assert.equal(reports.length, 0);
+  await new Promise(setImmediate);
+  assert.equal(resolveCwd.mock.callCount(), 1);
+  assert.equal(resolveCwd.mock.calls[0].arguments[0], 'documents/자료');
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].id, task.id);
+  assert.equal(reports[0].status, 'clarifying');
+  assert.ok(reports[0].question);
+});
+
+test('상태 조회와 취소는 오케스트레이터에서 새 실행을 시작하지 않는다', () => {
+  const { manager, options, reports } = codexSession();
+  const task = decide(manager, '파일 확인', 'new', null);
+  manager.startExecution(task.id, options.signal);
+  const status = decide(manager, '어디까지 했어?', 'status', task.number);
+  assert.equal(startOrchestrator(manager, status, options), undefined);
+  assert.equal(status.status, 'completed');
+  assert.ok(status.result);
+  const cancel = decide(manager, '취소해 줘', 'cancel', task.number);
+  assert.equal(startOrchestrator(manager, cancel, options), undefined);
+  assert.equal(manager.get(task.id).changedBy.number, cancel.number);
+  assert.equal(reports.length, 0);
+});
 
 test('분석 중에는 고민하고 Codex 실행 중에만 타이핑한다. 승인 대기와 종료 시에는 쉰다', () => {
   let pose = 'idle';
@@ -680,11 +714,12 @@ test('LLM은 검색 없이 Luna를 한 번 호출하고 짧은 결과를 로그�
     feedback.onTaskUpdate(report);
   };
   feedback.trackTask(task.id, task.delegationId);
-  const running = startLlmTask(client, manager, task, session.signal, onUpdate);
-  assert.equal(taskLabel(llmReport(running)), 'LLM 실행 중');
+  const services = { openai: client, signal: session.signal, onUpdate };
+  const execution = startOrchestrator(manager, task, services);
+  assert.equal(taskLabel(execution.report), 'LLM 실행 중');
   assert.equal(getTaskPose(manager.list()), 'thinking');
-  feedback.send(task.delegationId, [llmReport(running)]);
-  assert.equal(startLlmTask(client, manager, task, session.signal, onUpdate), undefined);
+  feedback.send(task.delegationId, [execution.report]);
+  assert.equal(startOrchestrator(manager, task, services), undefined);
   await new Promise(setImmediate);
   assert.equal(create.mock.callCount(), 1);
   const [body, options] = create.mock.calls[0].arguments;

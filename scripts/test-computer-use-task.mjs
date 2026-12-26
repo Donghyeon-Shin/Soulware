@@ -4,6 +4,7 @@ import { setImmediate as flush } from 'node:timers/promises';
 import { taskLabel } from '../app/lib/status/taskLabels.ts';
 import { analyzeTask } from '../src/task/analyze.ts';
 import { createTaskManager } from '../src/task/index.ts';
+import { startOrchestrator } from '../src/task/orchestrator.ts';
 
 // 단색 한 픽셀과 가상 입력으로 Main의 위임부터 재확인까지 검증한다.
 const png =
@@ -31,7 +32,7 @@ mock.module('electron', {
     },
   },
 });
-const { setupComputerUse, computerUseReport } = await import('../src/task/computerUse.ts');
+const { setupComputerUse } = await import('../src/task/computerUse.ts');
 const frame = (id) => ({ id, width: 1, height: 1, rgba: Uint8Array.of(1, 2, 3, 255).buffer });
 const click = { type: 'click', button: 'left', x: 0, y: 0 };
 const propose = {
@@ -93,6 +94,14 @@ function setup(t, ...responses) {
     return promise;
   };
   const screen = setupComputerUse({ responses: { create } }, capture, inputs, ask, () => false);
+  function execute(task) {
+    return startOrchestrator(manager, task, {
+      computerUse: screen,
+      signal: session.signal,
+      onUpdate: (report) => reports.push(report),
+    }).report;
+  }
+
   function start(mode = 'actions', change = {}) {
     const summary = {
       describe: '무슨 화면이야?',
@@ -111,17 +120,85 @@ function setup(t, ...responses) {
       question: null,
       ...change,
     });
-    return screen.start(manager, task, session.signal, (value) => reports.push(value));
+    return execute(task);
   }
   t.after(() => {
     session.abort();
     assert.equal(escape, undefined);
   });
-  return { start, manager, session, create, inputs, capture, reports, approvals, screen };
+  return { start, execute, manager, session, create, inputs, capture, reports, approvals, screen };
 }
 
+test('실행기는 위임을 직접 종료하지 않고 완료, 차단, 승인 거절을 구분해서 반환한다', async (t) => {
+  const { screen, session, approvals, capture, inputs } = setup(t, answer('목록이야.'), propose);
+  const request = { taskNumber: 1, screenMode: 'describe', goal: '무슨 화면이야?' };
+  const progress = [];
+  const run = (step) => screen.runStep(step, session.signal, (status) => progress.push(status));
+  assert.deepEqual(await run(request), { kind: 'done', result: '목록이야.' });
+
+  capture.captureForTask.mock.mockImplementationOnce(async () => undefined);
+  const blocked = await run(request);
+  assert.equal(blocked.kind, 'blocked');
+  assert.equal(blocked.reason, 'capture');
+  assert.deepEqual(blocked.screenSteps, []);
+
+  const pending = run({ ...request, screenMode: 'actions', goal: '버튼 눌러 줘' });
+  await flush();
+  approvals[0].resolve('decline');
+  assert.deepEqual(await pending, { kind: 'denied' });
+  assert.deepEqual(progress, ['awaitingApproval']);
+  assert.equal(inputs.runTaskInput.mock.callCount(), 0);
+  assert.equal(screen.canStart(), true);
+});
+
+test('단계 결과가 Task Manager에 도착할 때까지 위임을 유지하고 결과를 한 번만 알린다', async (t) => {
+  const { start, screen, manager, reports } = setup(t);
+  const step = Promise.withResolvers();
+  t.mock.method(screen, 'runStep', () => step.promise);
+  const task = start('navigate');
+  await flush();
+  assert.equal(manager.get(task.id).status, 'running');
+  assert.equal(reports.length, 0);
+  step.resolve({ kind: 'done', result: '목록을 확인했어.' });
+  await flush();
+  assert.equal(manager.get(task.id).status, 'completed');
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].id, task.id);
+  assert.equal(reports[0].liveResult.content, '작업 결과\n목록을 확인했어.');
+});
+
+test('Esc 후 늦은 응답은 새 작업의 단축키와 화면 입력을 해제하지 않는다', async (t) => {
+  const late = Promise.withResolvers();
+  const next = Promise.withResolvers();
+  const { start, screen, inputs, reports } = setup(t, late.promise, next.promise);
+  const first = start('navigate');
+  await flush();
+  escape();
+  await flush();
+  const second = start('navigate');
+  await flush();
+  const currentEscape = escape;
+  assert.equal(typeof currentEscape, 'function');
+
+  late.resolve(navigate('tab'));
+  await flush();
+  assert.equal(escape, currentEscape);
+  assert.equal(screen.busy(), true);
+  assert.equal(inputs.cancel.mock.callCount(), 1);
+  assert.equal(inputs.runTaskInput.mock.callCount(), 0);
+  next.resolve(review('completed', '새 작업을 확인했어.'));
+  await flush();
+  assert.deepEqual(
+    reports.map(({ id, status }) => [id, status]),
+    [
+      [first.id, 'cancelled'],
+      [second.id, 'completed'],
+    ],
+  );
+});
+
 test('실패 직후 다시 봐 달라고 하면 원래 목표로 새 캡처를 분석하고 실패 기록은 보존한다', async (t) => {
-  const { start, manager, session, create, inputs, capture, reports, screen } = setup(
+  const { start, execute, manager, session, create, inputs, capture, reports } = setup(
     t,
     navigate('tab', '목록 열기', { x: null }),
     review('completed', '자료 목록에서 요청한 내용을 확인했어.'),
@@ -145,7 +222,7 @@ test('실패 직후 다시 봐 달라고 하면 원래 목표로 새 캡처를 �
         assert.equal(tasks[0].analysis.summary, summary);
         return answer(
           JSON.stringify({
-            ...first.analysis,
+            ...failed.analysis,
             intent: 'retry',
             targetTaskNumber: first.number,
             screenMode: 'actions',
@@ -162,7 +239,7 @@ test('실패 직후 다시 봐 달라고 하면 원래 목표로 새 캡처를 �
   assert.equal(retry.analysis.screenMode, 'navigate');
   assert.equal(retry.analysis.summary, summary);
   capture.captureForTask.mock.mockImplementationOnce(async () => frame(7));
-  screen.start(manager, retry, session.signal, (report) => reports.push(report));
+  assert.equal(execute(retry).sourceTaskNumber, first.number);
   await flush();
   assert.equal(manager.get(first.id), failed);
   assert.equal(capture.captureForTask.mock.callCount(), 2);
@@ -217,7 +294,8 @@ test('실패 후 재시도는 이전 관찰을 참고하지만 좌표·키 입�
 test('화면 질문은 승인이나 입력 없이 한 번 분석해 텍스트만 돌려준다', async (t) => {
   const { start, create, capture, inputs, reports, approvals } = setup(t, answer('문서 편집기야.'));
   const task = start('describe');
-  assert.equal(computerUseReport(task).status, 'running');
+  assert.equal(task.status, 'running');
+  assert.equal(task.selectedExecutor, 'computerUse');
   await flush();
   assert.equal(capture.captureForTask.mock.calls[0].arguments[1], false);
   assert.equal(create.mock.callCount(), 1);
@@ -480,7 +558,7 @@ test('Esc 및 연결 종료 뒤 도착한 분석 결과는 실행하지 않는�
 
 test('수동 승인 요청은 실제로 보낼 동작만 보여 주고, 정정하면 이전 승인과 결과를 폐기한다', async (t) => {
   const text = { type: 'type', text: '테스트' };
-  const { start, inputs, approvals, manager } = setup(
+  const { start, inputs, approvals, manager, reports } = setup(
     t,
     {
       ...propose,
@@ -505,6 +583,13 @@ test('수동 승인 요청은 실제로 보낼 동작만 보여 주고, 정정�
   assert.equal(manager.get(old.id).status, 'cancelled');
   assert.equal(inputs.runTaskInput.mock.callCount(), 0);
   assert.equal(manager.get(current.id).status, 'completed');
+  assert.deepEqual(
+    reports.map(({ id, status }) => [id, status]),
+    [
+      [old.id, 'awaitingApproval'],
+      [current.id, 'completed'],
+    ],
+  );
 });
 
 test('확인 실패는 완료로 알리지 않고 경로나 재시도를 막는다', async (t) => {
@@ -524,7 +609,11 @@ test('확인 실패는 완료로 알리지 않고 경로나 재시도를 막는�
 test('미리보기나 캡처 오류는 전송 전에 중단하고, 재캡처 실패 시 입력을 반복하지 않는다', async (t) => {
   const { start, reports, create, capture, inputs } = setup(t, navigate('tab'));
   capture.busy = () => true;
-  assert.equal(start().status, 'failed');
+  const busy = start();
+  assert.equal(busy.status, 'failed');
+  assert.equal(busy.selectedExecutor, 'computerUse');
+  assert.match(busy.error, /진행 중인 화면 작업/);
+  assert.equal(reports.length, 0);
   capture.busy = () => false;
   capture.captureForTask.mock.mockImplementationOnce(async () => undefined);
   start();

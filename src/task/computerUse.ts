@@ -7,26 +7,28 @@ import type { askScreenInWindow } from '../computerUse/approval';
 import type { ScreenFrame, setupWindowCapture } from '../computerUse/capture.ts';
 import type { InputReview, setupInput } from '../computerUse/click.ts';
 import { repeatedClick, requiresApproval, type ScreenStep } from '../computerUse/navigation.ts';
-import type { createTaskManager } from './index';
-import { llmLiveResult, screenFailure } from './liveResult.ts';
-import type { Task, TaskReport, TaskUpdate } from './types';
+import { screenFailure } from './liveResult.ts';
+import type { TaskAnalysis } from './types';
 
 const maxSteps = 5;
 
-export function computerUseReport(task: Task): TaskReport {
-  const { id, number, status, result, error } = task;
-  return {
-    id,
-    number,
-    status,
-    selectedExecutor: 'computerUse',
-    sourceTaskNumber:
-      task.analysis?.intent === 'retry' ? (task.analysis.targetTaskNumber ?? undefined) : undefined,
-    result,
-    error,
-    liveResult: llmLiveResult(task),
-  };
-}
+type ScreenRequest = {
+  taskNumber: number;
+  goal: string;
+  screenMode: NonNullable<TaskAnalysis['screenMode']>;
+  originalRequest?: string;
+  previousRequest?: string;
+  previousSteps?: readonly ScreenStep[];
+};
+
+type BlockReason = 'capture' | 'analysis' | 'input' | 'verification' | 'limit' | 'unexpected';
+
+// 여러 번의 화면 입력을 포함할 수 있는 Computer Use 실행 한 번의 결과.
+export type ComputerUseOutcome =
+  | { kind: 'done'; result: string }
+  | { kind: 'blocked'; reason: BlockReason; error: string; screenSteps: ScreenStep[] }
+  | { kind: 'denied' }
+  | { kind: 'cancelled' };
 
 function encodeScreen({ rgba, width, height }: ScreenFrame) {
   // Canvas 미리보기용 RGBA를 보존하고 Windows nativeImage용 BGRA로 복사한다.
@@ -47,54 +49,35 @@ export function setupComputerUse(
   askApproval: typeof askScreenInWindow,
   previewBusy: () => boolean,
 ) {
-  let active: string | undefined;
+  let active: AbortController | undefined;
 
-  function start(
-    manager: ReturnType<typeof createTaskManager>,
-    task: Task,
-    session: AbortSignal,
-    onUpdate: (report: TaskReport) => void,
-  ) {
-    const { id, number, analysis } = task;
-    if (
-      task.status !== 'analyzed' ||
-      manager.get(id) !== task ||
-      analysis?.executor !== 'computerUse'
-    )
-      return;
-    if (session.aborted) return manager.update(id, { status: 'cancelled' });
-    const goal = analysis.summary;
-    if (!analysis.screenMode || goal.length > 500 || !goal.trim())
-      return manager.update(id, { status: 'failed', error: '화면 작업의 목표를 확인해 주세요.' });
-    if (active || capture.busy() || inputs.busy() || previewBusy())
-      return manager.update(id, {
-        status: 'failed',
-        error: '먼저 진행 중인 화면 작업을 마치거나 취소해 주세요.',
-      });
-    const started = manager.startExecution(id, session);
-    if (!started) return;
-    const { signal } = started;
-    const prior = analysis.intent === 'retry' ? started.source : undefined;
-    const steps: ScreenStep[] = [...(prior?.screenSteps ?? [])];
+  function canStart() {
+    return !active && !capture.busy() && !inputs.busy() && !previewBusy();
+  }
+
+  function runStep(
+    request: ScreenRequest,
+    taskSignal: AbortSignal,
+    onProgress: (status: 'awaitingApproval' | 'running') => void,
+  ): Promise<ComputerUseOutcome> {
+    const { taskNumber, goal, screenMode } = request;
+    const steps: ScreenStep[] = [...(request.previousSteps ?? [])];
     const previousCount = steps.length;
     const sensitive =
       requiresApproval(goal) ||
-      requiresApproval(task.originalRequest ?? '') ||
-      requiresApproval(prior?.originalRequest ?? '');
+      requiresApproval(request.originalRequest ?? '') ||
+      requiresApproval(request.previousRequest ?? '');
     const mode =
-      analysis.screenMode === 'describe'
+      screenMode === 'describe'
         ? 'describe'
-        : analysis.screenMode === 'actions' || sensitive
+        : screenMode === 'actions' || sensitive
           ? 'operate'
           : 'navigate';
-    const plan = { executor: 'computerUse', instruction: goal } as const;
-    active = id;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([taskSignal, controller.signal]);
+    const cancel = () => controller.abort();
+    active = controller;
     let watchingEscape = false;
-
-    function update(change: TaskUpdate) {
-      const updated = manager.update(id, change);
-      if (updated) onUpdate(computerUseReport(updated));
-    }
 
     // 분석 중에는 작업이, 입력 중에는 기존 커서 효과가 Esc를 담당한다.
     function releaseEscape() {
@@ -102,34 +85,22 @@ export function setupComputerUse(
       watchingEscape = false;
     }
 
-    function finish(change: TaskUpdate) {
-      if (active !== id) return;
-      active = undefined;
-      releaseEscape();
-      signal.removeEventListener('abort', cancel);
-      inputs.cancel();
-      if (manager.get(id)?.status !== 'cancelled') update(change);
-    }
-
-    function cancel() {
-      finish({ status: 'cancelled' });
-    }
-    function fail(error: string) {
+    function blocked(reason: BlockReason, error: string): ComputerUseOutcome {
       // 재시도는 새 캡처에서 판단한다. 좌표, 키 입력 원문, 승인 정보는 넘기지 않는다.
       const screenSteps = steps.slice(-maxSteps).map(({ before, sent, message }) => ({
         before,
         sent: sent.map(({ type }) => ({ type })),
         message,
       }));
-      finish({ status: 'failed', error, screenSteps });
+      return { kind: 'blocked', reason, error, screenSteps };
     }
 
-    async function run() {
-      if (signal.aborted) return;
+    async function run(): Promise<ComputerUseOutcome> {
+      if (signal.aborted) return { kind: 'cancelled' };
       if (mode !== 'describe') watchingEscape = globalShortcut.register('Escape', cancel);
       let frame = await capture.captureForTask(signal, mode !== 'describe');
-      if (signal.aborted) return;
-      if (!frame) return fail('마우스가 있는 모니터를 캡처하지 못했어요.');
+      if (signal.aborted) return { kind: 'cancelled' };
+      if (!frame) return blocked('capture', '마우스가 있는 모니터를 캡처하지 못했어요.');
 
       let review: InputReview | undefined;
       let lastWindow: string | undefined;
@@ -137,29 +108,33 @@ export function setupComputerUse(
       while (!signal.aborted) {
         const png = encodeScreen(frame);
         const result = await analyzeScreen(client, png, goal, signal, mode, review, steps);
-        if (signal.aborted || 'cancelled' in result) return cancel();
-        if ('error' in result) return fail(result.error);
+        if (signal.aborted || 'cancelled' in result) return { kind: 'cancelled' };
+        if ('error' in result) return blocked('analysis', result.error);
         if ('answer' in result) {
           if (mode === 'describe' || result.status === 'completed')
-            return finish({ status: 'completed', result: result.answer });
+            return { kind: 'done', result: result.answer };
           const reason = review ? '목표 달성을 확인하지 못했어요.' : '동작을 실행하지 않았어요.';
-          return fail(screenFailure(reason, result.answer));
+          return blocked('verification', screenFailure(reason, result.answer));
         }
         // 다섯 번째 입력의 결과는 확인하되 여섯 번째 동작은 준비하지 않는다.
         const step = steps.length - previousCount + 1;
-        if (step > maxSteps) return fail('화면 조작 5단계 안에 목표를 확인하지 못해 멈췄어요.');
+        if (step > maxSteps)
+          return blocked('limit', '화면 조작 5단계 안에 목표를 확인하지 못해 멈췄어요.');
 
         const { actions, navigation } = result;
         const input = await inputs.prepare(frame.id, png, actions, signal, {
           goal,
           call: result.call,
         });
-        if (signal.aborted) return;
-        if ('reason' in input) return fail(input.reason);
+        if (signal.aborted) return { kind: 'cancelled' };
+        if ('reason' in input) return blocked('input', input.reason);
         const title = 'title' in input ? input.title : undefined;
         if (lastWindow !== title) previous = [];
         if (repeatedClick(previous, actions[0]))
-          return fail('같은 위치를 다시 클릭하려고 해서 멈췄어요. 대상이 열렸는지 확인해 주세요.');
+          return blocked(
+            'limit',
+            '같은 위치를 다시 클릭하려고 해서 멈췄어요. 대상이 열렸는지 확인해 주세요.',
+          );
         lastWindow = title;
 
         // 승인 여부는 매 단계 실제 동작을 기준으로 판단한다.
@@ -178,11 +153,11 @@ export function setupComputerUse(
         releaseEscape();
         let decision: ScreenDecision = { kind: 'pointer' };
         if (approvalReason) {
-          update({ status: 'awaitingApproval', ...plan });
+          onProgress('awaitingApproval');
           decision = await askApproval(
             {
               kind: 'computerUse',
-              taskNumber: number,
+              taskNumber,
               reason: `${goal}\n${step}/${maxSteps}단계 · ${approvalReason}`,
               frame,
               input,
@@ -190,8 +165,9 @@ export function setupComputerUse(
             },
             signal,
           );
-          if (signal.aborted || decision === 'cancel' || decision === 'decline') return cancel();
-          update({ status: 'running', ...plan });
+          if (signal.aborted || decision === 'cancel') return { kind: 'cancelled' };
+          if (decision === 'decline') return { kind: 'denied' };
+          onProgress('running');
         }
         const sent = await inputs.runTaskInput(
           input.id,
@@ -200,12 +176,12 @@ export function setupComputerUse(
           signal,
           !approvalReason,
         );
-        if (signal.aborted || sent.cancelled) return cancel();
-        if (sent.frame === undefined) return fail(sent.message);
+        if (signal.aborted || sent.cancelled) return { kind: 'cancelled' };
+        if (sent.frame === undefined) return blocked('input', sent.message);
         const receipt = sent.frame && inputs.takeReview(sent.frame.id);
         if (!sent.frame || !receipt) {
           steps.push({ before: result.before, sent: [], message: sent.message });
-          return fail(sent.message + ' 실행 후 화면을 확인하지 못했어요.');
+          return blocked('verification', sent.message + ' 실행 후 화면을 확인하지 못했어요.');
         }
         frame = sent.frame;
         previous.push(...receipt.sent);
@@ -214,14 +190,30 @@ export function setupComputerUse(
         steps.push({ before: result.before, sent: receipt.sent, message: receipt.message });
         watchingEscape = globalShortcut.register('Escape', cancel);
       }
+      return { kind: 'cancelled' };
     }
 
-    signal.addEventListener('abort', cancel, { once: true });
-    setImmediate(() => {
-      void run().catch(() => fail('화면 작업이 중단됐어요. 현재 화면을 확인해 주세요.'));
+    // 정정이나 Esc 직후 다음 작업이 시작될 수 있어 늦은 응답은 무시한다.
+    return new Promise((resolve) => {
+      function finish(outcome: ComputerUseOutcome) {
+        if (active !== controller) return;
+        active = undefined;
+        releaseEscape();
+        signal.removeEventListener('abort', stop);
+        inputs.cancel();
+        resolve(outcome);
+      }
+
+      const stop = () => finish({ kind: 'cancelled' });
+      if (signal.aborted) return stop();
+      signal.addEventListener('abort', stop, { once: true });
+      setImmediate(() => {
+        void run().then(finish, () =>
+          finish(blocked('unexpected', '화면 작업이 중단됐어요. 현재 화면을 확인해 주세요.')),
+        );
+      });
     });
-    return started.task;
   }
 
-  return { start, busy: () => !!active };
+  return { canStart, runStep, busy: () => !!active };
 }
