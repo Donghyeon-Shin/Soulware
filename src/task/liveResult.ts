@@ -53,6 +53,15 @@ function opening(text: string) {
   return space > start.length / 2 ? start.slice(0, space) : start;
 }
 
+// 실패 사유는 그대로 음성에 전달되므로 화면에서 가져온 설명도 같은 한도를 지킨다.
+export function screenFailure(reason: string, answer: string) {
+  const detail = answer.replace(/https?:\/\/\S+/gi, '').trim();
+  const message = reason + ' ' + detail;
+  return detail && !privateData.test(detail) && fitsCommentary('작업 실패\n' + message)
+    ? message
+    : reason;
+}
+
 export function llmLiveResult(task: Task): LiveResult | undefined {
   if (task.status !== 'completed') return;
   // 출처 링크는 이벤트 로그에만 남기고, 민감한 정보는 무음 자료에도 보내지 않음

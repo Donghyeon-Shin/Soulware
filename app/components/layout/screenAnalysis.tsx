@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { LoaderCircle, MousePointerClick, ScanText, Square } from 'lucide-react';
 import { Button } from '~/components/ui/button';
-import { ActionList, pointerLabel } from './screenActions';
+import { ActionList, InputButtons } from './screenActions';
 import type { ScreenAnalysis, ScreenMode } from '../../../src/computerUse/analyze';
 import type { ScreenFrame } from '../../../src/computerUse/capture';
 
@@ -25,11 +25,9 @@ export default function ScreenAnalysisPanel({
   const [question, setQuestion] = useState('');
   const [pending, setPending] = useState<'analysis' | 'input' | 'review'>();
   const [inputStatus, setInputStatus] = useState('');
-  const [windowIndex, setWindowIndex] = useState<number>();
   const request = useRef<AbortController | null>(null);
   const proposal = result && 'actions' in result ? result : undefined;
   const offer = proposal?.input;
-  const pointer = pointerLabel(proposal?.actions[0]);
 
   function cancel() {
     request.current?.abort();
@@ -41,7 +39,6 @@ export default function ScreenAnalysisPanel({
 
   function clearProposal() {
     if (offer && 'id' in offer) cancel();
-    setWindowIndex(undefined);
     setInputStatus('');
     setResult(undefined);
   }
@@ -73,7 +70,7 @@ export default function ScreenAnalysisPanel({
     }
   }
 
-  async function runInput(kind: 'pointer' | 'keyboard') {
+  async function runInput(kind: 'pointer' | 'keyboard', windowIndex?: number) {
     const bridge = window.windowCapture;
     if (!bridge || !proposal || !offer || !('id' in offer) || request.current) return;
     if ('windows' in offer && (kind !== 'keyboard' || windowIndex === undefined)) return;
@@ -93,7 +90,6 @@ export default function ScreenAnalysisPanel({
       if (controller.signal.aborted) return;
       setInputStatus(frame ? `${message} 실행 후 화면으로 갱신했어요.` : message);
       if (frame === undefined) return;
-      setWindowIndex(undefined);
       if (onRecapture(frame, message) && frame) {
         // 캔버스는 이미 갱신됐지만 React의 captureId는 아직 실행 전 값이다.
         request.current = null;
@@ -174,51 +170,8 @@ export default function ScreenAnalysisPanel({
           </div>
         )}
         {proposal && <ActionList actions={proposal.actions} next={proposal.next} />}
-        {offer && 'title' in offer && pointer && (
-          <div className={offer.keyboard ? 'mb-2 space-y-2' : 'mb-2 flex items-center gap-2'}>
-            <span className='block min-w-0 flex-1 truncate text-[13px]' title={offer.title}>
-              대상 창 · {offer.title}
-            </span>
-            <div className='flex flex-wrap gap-2'>
-              <Button size='sm' onClick={() => runInput('pointer')}>
-                {pointer}
-              </Button>
-              {offer.keyboard && (
-                <Button size='sm' variant='outline' onClick={() => runInput('keyboard')}>
-                  클릭 후 {offer.keyboard}
-                </Button>
-              )}
-            </div>
-          </div>
-        )}
-        {offer && 'windows' in offer && (
-          <div className='mb-2 flex items-center gap-2'>
-            <select
-              aria-label='입력할 창'
-              className='h-8 min-w-0 flex-1 truncate rounded-md border border-input bg-background px-2 text-[13px]'
-              value={windowIndex ?? ''}
-              title={windowIndex === undefined ? undefined : offer.windows[windowIndex]}
-              onChange={(event) =>
-                setWindowIndex(event.target.value === '' ? undefined : Number(event.target.value))
-              }
-            >
-              <option value='' disabled>
-                입력할 창 선택
-              </option>
-              {offer.windows.map((title, index) => (
-                <option key={index} value={index}>
-                  {title}
-                </option>
-              ))}
-            </select>
-            <Button
-              size='sm'
-              disabled={windowIndex === undefined}
-              onClick={() => runInput('keyboard')}
-            >
-              {offer.keyboard}
-            </Button>
-          </div>
+        {proposal && offer && 'id' in offer && (
+          <InputButtons key={offer.id} offer={offer} first={proposal.actions[0]} onRun={runInput} />
         )}
         {offer && 'reason' in offer && <p className='mb-2 text-[13px]'>{offer.reason}</p>}
         {pending === 'input' && (

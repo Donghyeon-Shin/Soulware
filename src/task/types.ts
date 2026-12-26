@@ -1,3 +1,5 @@
+import type { ScreenStep } from '../computerUse/navigation';
+
 export type TaskExecutor = 'codex' | 'computerUse' | 'llm';
 
 // offsets는 본문에서 이 출처의 인용 번호가 들어갈 위치다.
@@ -9,16 +11,18 @@ export type TaskAnalysis = Readonly<{
     | 'new'
     | 'correct'
     | 'clarify'
+    | 'retry' // 실패한 화면 작업을 같은 목표로 다시 확인할 때
     | 'followUp' // 이미 완료된 작업의 결과를 참조할 때
     | 'cancel'
     | 'status'
     | 'capability'
     | 'unknown';
   answerTo: number | null; // 답변한 확인 질문의 위임 번호
-  targetTaskNumber: number | null; // followUp이면 결과를 참조할 완료 작업 번호
+  targetTaskNumber: number | null; // retry는 실패한 작업, followUp은 결과를 참조할 완료 작업 번호
   summary: string;
   executor: TaskExecutor | null; // 도구 선택만으로 실행 계획이나 승인이 생기지 않는다.
   webSearch: boolean;
+  screenMode: 'describe' | 'navigate' | 'actions' | null; // 화면 설명, 읽기 전용 탐색, 승인 후 조작
   workingDirectory: string | null; // 명시된 작업 위치. 실제 경로는 Main에서 확인한다.
   question: string | null;
 }>;
@@ -48,10 +52,13 @@ export type TaskUpdate =
       voiceSummary?: string;
       codexContext?: CodexContext;
     }
-  | { status: 'failed'; error: string }
+  | { status: 'failed'; error: string; screenSteps?: readonly ScreenStep[] }
   | { status: 'cancelled'; changedBy?: TaskChange };
 
-export type TaskChange = Readonly<{ number: number; intent: 'correct' | 'clarify' | 'cancel' }>;
+export type TaskChange = Readonly<{
+  number: number;
+  intent: 'correct' | 'clarify' | 'retry' | 'cancel';
+}>;
 
 export type TaskStatus = 'pending' | TaskUpdate['status'];
 
@@ -74,6 +81,7 @@ export type Task = Readonly<{
   sources?: readonly WebSource[];
   voiceSummary?: string;
   codexContext?: CodexContext;
+  screenSteps?: readonly ScreenStep[]; // 실패한 화면 작업의 관찰과 입력 종류만 세션 안에 보관
   error?: string;
 }>;
 

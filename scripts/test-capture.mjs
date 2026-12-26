@@ -11,7 +11,10 @@ const own = {
   isDestroyed: () => false,
   setContentProtection: mock.fn(),
 };
-const displays = [{ id: 12, bounds: { x: -160, y: 0, width: 160, height: 90 } }, { id: 37 }];
+const displays = [
+  { id: 12, bounds: { x: -160, y: 0, width: 160, height: 90 } },
+  { id: 37, bounds: { x: -320, y: 0, width: 160, height: 90 } },
+];
 const screens = [
   { id: 'screen:0:0', display_id: '12' },
   { id: 'screen:1:0', display_id: '37' },
@@ -65,7 +68,7 @@ function setupPanel() {
     },
   });
   const captured = mock.fn();
-  const { ready, recapture } = setupWindowCapture(
+  const { ready, busy, recapture, captureForTask } = setupWindowCapture(
     panel,
     frame.url,
     (event) => event === frame,
@@ -87,14 +90,53 @@ function setupPanel() {
     panel,
     frame,
     ready,
+    busy,
     list,
     select,
     grant,
     captured,
     recapture,
+    captureForTask,
     finish: handlers['capture:finish'],
   };
 }
+
+test('음성 위임은 패널이 숨겨져 있어도 커서가 있는 모니터 한 대만 읽는다', async () => {
+  const { panel, captureForTask, ready, grant, recapture, captured } = setupPanel();
+  panel.isVisible = () => false;
+  readScreen.mock.resetCalls();
+  const { signal } = new AbortController();
+  assert.equal(await captureForTask(AbortSignal.abort(), true), undefined);
+  assert.equal(await recapture(12, signal), undefined);
+  const result = await captureForTask(signal, false);
+  assert.equal(result.width, 160);
+  assert.equal(captured.mock.callCount(), 0);
+  assert.deepEqual(
+    readScreen.mock.calls.map((call) => call.arguments[0]),
+    [displays[1].bounds],
+  );
+  assert.equal(ready(), false);
+  assert.equal(grant(), null);
+  const actionFrame = await captureForTask(signal, true);
+  assert.deepEqual(captured.mock.calls[0].arguments, [actionFrame.id, displays[1], true]);
+});
+
+test('음성 작업은 패널이 숨겨져 있어도 원래 모니터만 재캡처하고 미리보기 권한을 열지 않는다', async () => {
+  const { panel, recapture, ready, grant } = setupPanel();
+  panel.isVisible = () => false;
+  readScreen.mock.resetCalls();
+  const { signal } = new AbortController();
+  assert.equal(await recapture(12, AbortSignal.abort(), true), undefined);
+  assert.equal(await recapture(12, signal), undefined);
+  const next = await recapture(12, signal, true);
+  assert.equal(next.display.id, 12);
+  assert.deepEqual(
+    readScreen.mock.calls.map((call) => call.arguments[0]),
+    [displays[0].bounds],
+  );
+  assert.equal(ready(), false);
+  assert.equal(grant(), null);
+});
 
 test('자동 캡처는 커서 위치와 무관하게 원래 모니터를 읽고 화면 공유 권한을 열지 않는다', async () => {
   const { recapture, ready, captured, grant } = setupPanel();
@@ -138,6 +180,17 @@ test('자동 캡처 도중 패널을 숨기면 캡처하지 않고 제외 설정
     own.setContentProtection.mock.calls.map((c) => c.arguments[0]),
     [true, false],
   );
+});
+
+test('수동 캡처는 대상 조회부터 이미지 복사 종료까지 음성 위임과 겹치지 않는다', async () => {
+  const { frame, select, grant, busy, finish } = setupPanel();
+  const pending = select(frame, target);
+  assert.equal(busy(), true);
+  const id = await pending;
+  assert.equal(grant().video.id, target.id);
+  assert.equal(busy(), true);
+  finish(frame, id);
+  assert.equal(busy(), false);
 });
 
 test('개발 패널에서 선택한 외부 창의 영상만 한 번 허용한다', async (t) => {

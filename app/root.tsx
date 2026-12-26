@@ -23,7 +23,9 @@ function Root() {
     if (task?.update) {
       const { selectedExecutor, status, result, sources } = task.update;
       const answer =
-        selectedExecutor === 'llm' && status === 'completed' && result
+        (selectedExecutor === 'llm' || selectedExecutor === 'computerUse') &&
+        status === 'completed' &&
+        result
           ? { result, sources }
           : undefined;
       // 분석 중 지운 내역은 복원하지 않는다.

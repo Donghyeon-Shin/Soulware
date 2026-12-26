@@ -18,6 +18,7 @@ export const intentLabels: Record<TaskAnalysis['intent'], string> = {
   new: '새 작업',
   correct: '요청 정정',
   clarify: '정보 보충',
+  retry: '재시도',
   followUp: '후속 작업',
   cancel: '취소 요청',
   status: '진행 확인',
@@ -48,13 +49,25 @@ export function taskLabel({
   }
   if (selectedExecutor && status !== 'analyzed') {
     const name = webSearch ? 'LLM 웹 검색' : executorLabels[selectedExecutor];
-    const label = sourceTaskNumber ? `후속 작업 · 위임 #${sourceTaskNumber} 참조 · ${name}` : name;
+    const label = sourceTaskNumber
+      ? selectedExecutor === 'computerUse'
+        ? `위임 #${sourceTaskNumber} 재시도 · ${name}`
+        : `후속 작업 · 위임 #${sourceTaskNumber} 참조 · ${name}`
+      : name;
+    if (selectedExecutor === 'computerUse') {
+      if (status === 'running') return `${label} 화면 작업 중`;
+      if (status === 'awaitingApproval') return `${label} 동작 승인 대기 중`;
+    }
     if (status === 'queued') return `${label} 실행 대기 중`;
     if (status === 'running') return `${label} 실행 중`;
     if (status === 'awaitingApproval') return `${label} 승인 대기 중`;
     if (status === 'clarifying') return `${label} 추가 확인 필요`;
-    // LLM 본문과 출처 링크는 제목 아래에 따로 표시
-    if (status === 'completed' && selectedExecutor === 'llm') return `${label} 완료`;
+    // LLM과 화면 작업 결과는 제목 아래에 따로 표시
+    if (
+      status === 'completed' &&
+      (selectedExecutor === 'llm' || selectedExecutor === 'computerUse')
+    )
+      return `${label} 완료`;
     if (status === 'completed') return `${label} 완료 · ${result}`;
     if (status === 'cancelled') return `${label} 작업 취소`;
     if (status === 'failed') return `${label} 실행 실패 · ${error}`;

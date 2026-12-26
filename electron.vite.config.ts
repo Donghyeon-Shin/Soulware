@@ -19,7 +19,7 @@ export default defineConfig({
         input: {
           index: resolve('src/main/preload.ts'),
           vrm: resolve('src/vrm/preload.ts'),
-          approval: resolve('src/codex/preload.ts'),
+          approval: resolve('src/approval/preload.ts'),
           computerUse: resolve('src/computerUse/preload.ts'),
         },
       },

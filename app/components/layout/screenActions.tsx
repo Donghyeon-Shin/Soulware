@@ -1,4 +1,7 @@
+import { useState } from 'react';
 import type { ComputerAction } from 'openai/resources/responses/responses';
+import { Button } from '~/components/ui/button';
+import type { InputOffer } from '../../../src/computerUse/click';
 
 const buttons = { left: '왼쪽', right: '오른쪽', wheel: '휠', back: '뒤로', forward: '앞으로' };
 
@@ -6,7 +9,7 @@ function position(point: { x: number; y: number }) {
   return `(${point.x}, ${point.y})`;
 }
 
-export function pointerLabel(action?: ComputerAction) {
+function pointerLabel(action?: ComputerAction) {
   switch (action?.type) {
     case 'click':
       return action.button === 'left' ? '1번 위치 왼쪽 클릭' : undefined;
@@ -17,6 +20,83 @@ export function pointerLabel(action?: ComputerAction) {
     case 'scroll':
       return '1번 위치 스크롤';
   }
+}
+
+// 기본 대상이 있어도 사용자가 입력할 창을 바꿀 수 있음.
+export function WindowSelect({
+  windows,
+  windowIndex,
+  onSelect,
+}: {
+  windows: string[];
+  windowIndex?: number;
+  onSelect: (index: number) => void;
+}) {
+  return (
+    <select
+      aria-label='입력할 창'
+      className='h-8 min-w-0 flex-1 truncate rounded-md border border-input bg-background px-2 text-[13px]'
+      value={windowIndex ?? ''}
+      title={windowIndex === undefined ? '입력할 창을 선택해 주세요.' : windows[windowIndex]}
+      onChange={(event) => onSelect(Number(event.target.value))}
+    >
+      <option value='' disabled>
+        입력할 창을 선택해 주세요
+      </option>
+      {windows.map((title, index) => (
+        <option key={index} value={index}>
+          {title}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+export function InputButtons({
+  offer,
+  first,
+  onRun,
+}: {
+  offer: Exclude<InputOffer, { reason: string }>;
+  first: ComputerAction;
+  onRun: (kind: 'pointer' | 'keyboard', windowIndex?: number) => void;
+}) {
+  const [windowIndex, setWindowIndex] = useState(
+    'windows' in offer ? offer.defaultWindowIndex : undefined,
+  );
+  if ('windows' in offer) {
+    return (
+      <div className='mb-2 flex items-center gap-2'>
+        <WindowSelect windows={offer.windows} windowIndex={windowIndex} onSelect={setWindowIndex} />
+        <Button
+          size='sm'
+          disabled={windowIndex === undefined}
+          onClick={() => onRun('keyboard', windowIndex)}
+        >
+          {offer.keyboard}
+        </Button>
+      </div>
+    );
+  }
+  const pointer = pointerLabel(first);
+  if (!pointer) return null;
+  return (
+    <div className={offer.keyboard ? 'mb-2 space-y-2' : 'mb-2 flex items-center gap-2'}>
+      <span className='block min-w-0 flex-1 truncate text-[13px]' title={offer.title}>
+        대상 창 · {offer.title}
+      </span>
+      <div className='flex flex-wrap gap-2'>
+        <Button size='sm' onClick={() => onRun('pointer')}>
+          {pointer}
+        </Button>
+        {offer.keyboard && (
+          <Button size='sm' variant='outline' onClick={() => onRun('keyboard')}>
+            클릭 후 {offer.keyboard}
+          </Button>
+        )}
+      </div>
+    </div>
+  );
 }
 
 function scrollDistance({ scroll_x: x, scroll_y: y }: ComputerAction.Scroll) {

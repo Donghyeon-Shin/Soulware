@@ -123,14 +123,15 @@ export function createInputEffect(
       throw error;
     }
     return {
+      escape,
       releaseEscape,
       move(point: Electron.Point) {
         if (!current) return;
         current = { ...current, phase: 'dragging', point: position(point) };
         show();
       },
-      end(sent: boolean) {
-        releaseEscape();
+      end(sent: boolean, keepEscape = false) {
+        if (!keepEscape) releaseEscape();
         if (pointer) pointAt(null);
         if (!sent || !current || !overlay?.isVisible()) return hide();
         current = { ...current, phase: 'done' };
@@ -191,5 +192,5 @@ export function createInputEffect(
       effect?.end(done);
     }
   }
-  return { prepare, start, previewEffect };
+  return { prepare, start, previewEffect, previewing: () => !!preview };
 }

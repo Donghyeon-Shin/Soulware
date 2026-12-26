@@ -124,6 +124,7 @@ export function createTaskManager(onStatusChange?: () => void) {
           folders: Object.freeze([...context.folders]),
         }),
       error: change.status === 'failed' ? change.error : undefined,
+      screenSteps: change.status === 'failed' ? change.screenSteps : undefined,
     });
     tasks.set(id, updated);
     if (!hasPlan && change.status !== 'analyzing') {
@@ -155,6 +156,18 @@ export function createTaskManager(onStatusChange?: () => void) {
     if (source?.status === 'completed' && source.executor && source.result?.trim()) return source;
   }
 
+  function failedScreenTask(analysis: TaskAnalysis, currentNumber: number) {
+    const target = analysis.targetTaskNumber;
+    if (analysis.executor !== 'computerUse' || !target || target >= currentNumber) return;
+    const source = list()[target - 1];
+    if (
+      source?.status === 'failed' &&
+      source.analysis?.executor === 'computerUse' &&
+      source.analysis.screenMode
+    )
+      return source;
+  }
+
   function startExecution(
     id: string,
     session: AbortSignal,
@@ -163,9 +176,11 @@ export function createTaskManager(onStatusChange?: () => void) {
     const task = tasks.get(id);
     if (session.aborted || task?.status !== 'analyzed' || !task.analysis?.executor) return;
     const { intent, executor, summary } = task.analysis;
-    if (!['new', 'correct', 'clarify', 'followUp'].includes(intent) || !summary.trim()) return;
-    const source = followUpSource(task);
-    if (intent === 'followUp' && !source) return;
+    if (!['new', 'correct', 'clarify', 'retry', 'followUp'].includes(intent) || !summary.trim())
+      return;
+    const source =
+      intent === 'retry' ? failedScreenTask(task.analysis, task.number) : followUpSource(task);
+    if ((intent === 'followUp' || intent === 'retry') && !source) return;
     const planned = update(id, { status, executor, instruction: summary });
     if (planned) return { ...track(planned, session), source };
   }
@@ -206,6 +221,14 @@ export function createTaskManager(onStatusChange?: () => void) {
       return update(id, { status: 'failed', error: '이미 처리된 확인 질문이에요.' });
     }
 
+    // “다시 봐 줘”처럼 이번 발화에 대상이 없어도 원래 목표와 조작 범위를 유지한다.
+    if (analysis.intent === 'retry') {
+      const prior = failedScreenTask(analysis, task.number)?.analysis;
+      if (!prior) {
+        return update(id, { status: 'clarifying', question: '어떤 화면 작업을 다시 확인할까?' });
+      }
+      analysis = { ...analysis, summary: prior.summary, screenMode: prior.screenMode };
+    }
     const current = update(id, { status: 'analyzed', analysis });
     if (!current) return;
     const result = overview
@@ -257,24 +280,30 @@ export function createTaskManager(onStatusChange?: () => void) {
       });
     }
 
-    // 이미 끝난 작업은 결과를 보존하고 정정한 요청만 새 위임으로 실행
-    if (
+    // 원래 작업은 그대로 두고 재시도 또는 정정만 새 번호로 실행한다.
+    const correctCodex =
       intent === 'correct' &&
       target.executor === 'codex' &&
-      (target.status === 'completed' || target.status === 'failed')
+      (target.status === 'completed' || target.status === 'failed');
+    if (
+      correctCodex ||
+      intent === 'retry' ||
+      ((intent === 'correct' || intent === 'clarify') && failedScreenTask(analysis, current.number))
     ) {
       // 같은 조회를 연달아 정정해도 늦게 도착한 이전 분석으로 다시 실행하지 않음
-      const newer = list()
-        .slice(current.number)
-        .reverse()
-        .find(
-          (task) =>
-            task.analysis?.intent === 'correct' &&
-            task.analysis.targetTaskNumber === target.number &&
-            task.status !== 'clarifying',
-        );
-      if (newer) {
-        return update(id, { status: 'cancelled', changedBy: { number: newer.number, intent } });
+      for (const newer of list().slice(current.number).reverse()) {
+        if (newer.analysis?.targetTaskNumber !== target.number || newer.status === 'clarifying')
+          continue;
+        const change = newer.analysis.intent;
+        if (
+          change === 'correct' ||
+          (!correctCodex && (change === 'retry' || change === 'clarify'))
+        ) {
+          return update(id, {
+            status: 'cancelled',
+            changedBy: { number: newer.number, intent: change },
+          });
+        }
       }
       return current;
     }

@@ -75,7 +75,7 @@ const { absoluteAxis } = await import('../src/computerUse/windowsMouse.ts');
 const action = { type: 'click', button: 'left', x: 60, y: 45 };
 const frame = {};
 
-function setup(t, context) {
+function setup(t, context, isPreviewFrame) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100 });
   send.mock.resetCalls();
   windows.SetForegroundWindow.mock.resetCalls();
@@ -100,13 +100,20 @@ function setup(t, context) {
     frame: { id: 4, width: 120, height: 90, rgba: new ArrayBuffer(120 * 90 * 4) },
   }));
   const effect = {
+    escape: true,
     move: t.mock.fn(),
     // 종료 시점에 이미 전송 또는 재캡처가 일어났는지 확인한다.
     releaseEscape: t.mock.fn(() => send.mock.callCount()),
     end: t.mock.fn(() => recapture.mock.callCount()),
   };
   const startEffect = t.mock.fn(() => effect);
-  const clicks = setupInput(panel, (event) => event === frame, recapture, startEffect);
+  const clicks = setupInput(
+    panel,
+    (event) => event === frame,
+    recapture,
+    startEffect,
+    isPreviewFrame,
+  );
   clicks.captured(3, display);
   const prepare = (first = action, ...rest) =>
     clicks.prepare(3, new ArrayBuffer(0), [first, ...rest], undefined, context);
@@ -154,6 +161,124 @@ async function advanceInput(t) {
   await Promise.resolve();
   t.mock.timers.tick(150);
 }
+
+function setupTask(t) {
+  const fixture = setup(t, { goal: '화면 탐색' });
+  fixture.panel.isVisible = () => false;
+  fixture.panel.isFocused = () => false;
+  fixture.clicks.captured(3, display, true);
+  const controller = new AbortController();
+  const runAuto = (id) =>
+    fixture.clicks.runTaskInput(id, 'pointer', undefined, controller.signal, true);
+  return { ...fixture, controller, runAuto };
+}
+
+for (const pointer of [action, doubleClick, scroll]) {
+  winTest(
+    '숨긴 패널에서 Main만 자동 탐색하고 원래 모니터에서 결과를 확인한다 · ' + pointer.type,
+    async (t) => {
+      const { clicks, prepare, run, runAuto, recapture, effect } = setupTask(t);
+      const { id } = await prepare(pointer);
+      assert.equal((await run(frame, id, 'pointer')).cancelled, true);
+      const reply = runAuto(id);
+      assert.equal(send.mock.callCount(), 0);
+      await advanceInput(t);
+      const result = await reply;
+      assert.equal(send.mock.callCount(), 1);
+      assert.equal(recapture.mock.calls[0].arguments[0], display.id);
+      assert.equal(recapture.mock.calls[0].arguments[2], true);
+      assert.deepEqual(clicks.takeReview(result.frame.id).sent, [pointer]);
+      assert.deepEqual(effect.end.mock.calls[0].arguments, [true, true]);
+      assert.equal(effect.releaseEscape.mock.callCount(), 1);
+    },
+  );
+}
+
+winTest('키보드, 드래그, 여러 동작을 자동으로 실행하지 않고 승인된 입력만 보낸다', async (t) => {
+  const { clicks, prepare, runAuto, startEffect, controller } = setupTask(t);
+  for (const actions of [
+    [drag],
+    [action, action],
+    [doubleClick, textAction],
+    [action, textAction],
+  ]) {
+    const { id } = await prepare(...actions);
+    assert.match((await runAuto(id)).message, /승인/);
+  }
+  const { id } = await prepare(textAction);
+  assert.match(
+    (await clicks.runTaskInput(id, 'keyboard', 0, controller.signal, true)).message,
+    /승인/,
+  );
+  assert.equal(startEffect.mock.callCount(), 0);
+  const reply = clicks.runTaskInput(id, 'keyboard', 0, controller.signal, false);
+  await advanceInput(t);
+  assert.match((await reply).message, /키보드 입력을 한 번/);
+  assert.equal(send.mock.callCount(), 1);
+});
+
+winTest('자동 입력 직전에 전역 Esc를 등록할 수 없으면 마우스를 움직이지 않는다', async (t) => {
+  const { prepare, runAuto, effect } = setupTask(t);
+  effect.escape = false;
+  const proposal = await prepare();
+  assert.match((await runAuto(proposal.id)).message, /Esc/);
+  assert.equal(send.mock.callCount(), 0);
+  assert.deepEqual(effect.end.mock.calls[0].arguments, [false]);
+});
+
+winTest('화면 분석 중 바뀐 창은 새 좌표가 맞아도 자동 클릭하지 않는다', async (t) => {
+  const { prepare, runAuto } = setupTask(t);
+  await Promise.resolve();
+  t.mock.method(windows, 'GetWindowTextW', (_, data) => data.write('다른 창', 'utf16le') / 2);
+  const { id } = await prepare();
+  const reply = runAuto(id);
+  await advanceInput(t);
+  assert.match((await reply).message, /캡처 시점/);
+  assert.equal(send.mock.callCount(), 0);
+});
+
+for (const stop of ['위임 취소', 'Esc', '패널 숨김']) {
+  winTest('자동 입력 대기 중 ' + stop + ' 시 입력과 재캡처를 모두 중단한다', async (t) => {
+    const { panel, prepare, runAuto, controller, startEffect, recapture } = setupTask(t);
+    const reply = runAuto((await prepare()).id);
+    if (stop === '위임 취소') controller.abort();
+    if (stop === 'Esc') startEffect.mock.calls[0].arguments[3]();
+    if (stop === '패널 숨김') panel.emit('hide');
+    await advanceInput(t);
+    assert.ok((await reply).cancelled);
+    assert.equal(send.mock.callCount(), 0);
+    assert.equal(recapture.mock.callCount(), 0);
+  });
+}
+
+winTest('재캡처 도중 Esc를 누르면 다음 화면을 사용하지 않고 전역 Esc를 해제한다', async (t) => {
+  const { prepare, runAuto, startEffect, recapture, effect, clicks } = setupTask(t);
+  const wait = Promise.withResolvers();
+  recapture.mock.mockImplementationOnce(() => wait.promise);
+  const reply = runAuto((await prepare()).id);
+  await advanceInput(t);
+  assert.equal(recapture.mock.callCount(), 1);
+  assert.equal(effect.releaseEscape.mock.callCount(), 0);
+  startEffect.mock.calls[0].arguments[3]();
+  wait.resolve({ display, frame: { id: 4 } });
+  assert.ok((await reply).cancelled);
+  assert.equal(clicks.takeReview(4), undefined);
+  assert.equal(effect.releaseEscape.mock.callCount(), 1);
+});
+
+winTest('음성 위임의 제안은 개발용 수동 실행으로 소비되지 않는다', async (t) => {
+  const { clicks, prepare, run, startEffect } = setup(t, undefined, () => false);
+  const offer = await prepare();
+  assert.equal(clicks.busy(), true);
+  assert.equal((await run(frame, offer.id, 'pointer')).cancelled, true);
+  assert.equal(startEffect.mock.callCount(), 0);
+  const pending = clicks.runInput(frame, offer.id, 'pointer');
+  assert.equal(startEffect.mock.callCount(), 1);
+  clicks.cancel();
+  assert.equal((await pending).cancelled, true);
+  assert.equal(clicks.busy(), false);
+  assert.equal(send.mock.callCount(), 0);
+});
 
 winTest('실행 대기 중 전역 Esc로 취소하면 입력과 재캡처 없이 효과만 닫는다', async (t) => {
   const { prepare, execute, startEffect, effect, recapture } = setup(t);
@@ -570,6 +695,41 @@ winTest(
     assert.equal(send.mock.callCount(), 1);
   },
 );
+
+for (const [name, active, titles, goal, expected] of [
+  ['활성 창이 두 번째면 그 창을 선택한다', 3, ['메모장', '카카오톡'], '찾기', 1],
+  ['명시된 창이 하나면 활성 창보다 우선한다', 2, ['브라우저', '편집기'], '편집기에서 찾기', 1],
+  ['활성 창이 없어도 후보가 하나면 선택한다', 99, ['메모장'], '찾기', 0],
+  [
+    '활성 창이 없으면 요청에 명시한 제목을 선택한다',
+    99,
+    ['메모장', '카카오톡'],
+    '카카오톡에서 찾기',
+    1,
+  ],
+  ['제목 일부만 일치하면 직접 고른다', 99, ['메모장', '카카오'], '카카오톡에서 찾기', undefined],
+  ['같은 제목이 여럿이면 직접 고른다', 99, ['메모장', '메모장'], '메모장에서 찾기', undefined],
+  ['활성 창과 요청 단서가 없으면 직접 고른다', 99, ['메모장', '카카오톡'], '찾기', undefined],
+]) {
+  winTest('키보드 기본 대상 · ' + name, async (t) => {
+    const { prepare } = setup(t, { goal });
+    sources.mock.mockImplementationOnce(async () =>
+      titles.map((_, i) => ({ id: `window:${i + 2}:0` })),
+    );
+    t.mock.method(windows, 'GetAncestor', (handle) => handle);
+    t.mock.method(windows, 'GetForegroundWindow', () => active);
+    t.mock.method(
+      windows,
+      'GetWindowTextW',
+      (handle, data) => data.write(titles[handle - 2], 'utf16le') / 2,
+    );
+    const offer = await prepare(textAction);
+    assert.deepEqual(offer.windows, titles);
+    assert.equal(offer.defaultWindowIndex, expected);
+    assert.equal(windows.SetForegroundWindow.mock.callCount(), 0);
+    assert.equal(send.mock.callCount(), 0);
+  });
+}
 
 winTest('키보드 단독 제안은 선택한 창의 번호만 받아 원래 제안된 키만 보낸다', async (t) => {
   const { prepare, execute } = setup(t);

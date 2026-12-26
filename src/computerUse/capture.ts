@@ -41,10 +41,11 @@ export function setupWindowCapture(
   panel: BrowserWindow,
   pageURL: string,
   isAppFrame: (event: IpcMainInvokeEvent) => boolean,
-  captured?: (id: number, display?: Electron.Display) => void,
+  captured?: (id: number, display?: Electron.Display, task?: boolean) => void,
 ) {
   const contents = panel.webContents;
   let selected: Electron.DesktopCapturerSource | undefined;
+  let selecting = false;
   let timeout: ReturnType<typeof setTimeout> | undefined;
   let captureId = 0;
   let readScreen: ReturnType<typeof createScreenReader> | undefined;
@@ -53,6 +54,8 @@ export function setupWindowCapture(
   function reset() {
     captureId++;
     clearTimeout(timeout);
+    timeout = undefined;
+    selecting = false;
     selected = undefined;
     for (const win of excluded.splice(0)) {
       if (!win.isDestroyed()) win.setContentProtection(false);
@@ -69,16 +72,21 @@ export function setupWindowCapture(
     await delay(60, undefined, { signal });
   }
 
-  // 입력 처리에서만 호출. 마우스가 다른 모니터로 이동해도 원래 화면을 유지.
-  async function recapture(displayId: number, signal: AbortSignal) {
-    if (signal.aborted || !panel.isVisible()) return;
+  // 음성 위임은 패널을 열지 않아도 같은 모니터에서 입력 결과를 확인한다.
+  async function readDisplay(
+    displayId: number,
+    signal: AbortSignal,
+    mode: 'initial' | 'preview' | 'task',
+  ) {
+    const stopped = () => signal.aborted || (mode === 'preview' && !panel.isVisible());
+    if (stopped()) return;
     reset();
     const id = captureId;
     try {
-      await delay(240, undefined, { signal });
-      if (id !== captureId || !panel.isVisible()) return;
+      if (mode !== 'initial') await delay(240, undefined, { signal });
+      if (id !== captureId || stopped()) return;
       await excludeSoulware(signal);
-      if (id !== captureId || signal.aborted || !panel.isVisible()) return;
+      if (id !== captureId || stopped()) return;
       const display = screen.getAllDisplays().find((item) => item.id === displayId);
       if (!display) return;
       const bounds = screen.dipToScreenRect(null, display.bounds);
@@ -101,32 +109,34 @@ export function setupWindowCapture(
     if (target !== 'screen' && typeof target?.id !== 'string') return false;
     reset();
     const id = captureId;
-    captured?.(id);
-    const source =
-      target === 'screen'
-        ? await cursorDisplay()
-        : (await listWindows()).find((item) => item.id === target.id && item.name === target.name);
-    if (
-      !source ||
-      id !== captureId ||
-      contents.isDestroyed() ||
-      !isAppFrame(event) ||
-      !panel.isVisible()
-    )
-      return false;
-
-    if (target === 'screen') {
-      try {
-        await excludeSoulware();
-      } catch {
-        reset();
+    selecting = true;
+    try {
+      captured?.(id);
+      const source =
+        target === 'screen'
+          ? await cursorDisplay()
+          : (await listWindows()).find(
+              (item) => item.id === target.id && item.name === target.name,
+            );
+      if (
+        !source ||
+        id !== captureId ||
+        contents.isDestroyed() ||
+        !isAppFrame(event) ||
+        !panel.isVisible()
+      )
         return false;
-      }
+      if (target === 'screen') await excludeSoulware();
       if (id !== captureId) return false;
+      selected = source;
+      timeout = setTimeout(reset, 5000);
+      return id;
+    } catch {
+      if (id === captureId) reset();
+      return false;
+    } finally {
+      if (id === captureId) selecting = false;
     }
-    selected = source;
-    timeout = setTimeout(reset, 5000);
-    return id;
   });
 
   contents.ipc.handle('capture:finish', (event, id: number) => {
@@ -165,5 +175,17 @@ export function setupWindowCapture(
     timeout = setTimeout(reset, 9000);
     grant({ video });
   });
-  return { ready, recapture };
+  return {
+    ready,
+    busy: () => selecting || !!timeout,
+    async captureForTask(signal: AbortSignal, forInput: boolean) {
+      const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+      const result = await readDisplay(display.id, signal, 'initial');
+      if (result && forInput && !signal.aborted) captured?.(result.frame.id, result.display, true);
+      return result?.frame;
+    },
+    // 입력 후에는 마우스가 다른 모니터로 이동해도 원래 화면을 유지.
+    recapture: (displayId: number, signal: AbortSignal, task = false) =>
+      readDisplay(displayId, signal, task ? 'task' : 'preview'),
+  };
 }

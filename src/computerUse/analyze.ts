@@ -5,6 +5,12 @@ import type { ResponseComputerToolCall, ResponseInput } from 'openai/resources/r
 import { actionInstructions, readActions, type ActionPreview } from './actions.ts';
 import type { InputReview, setupInput } from './click.ts';
 import {
+  navigationFormat,
+  navigationInstructions,
+  readNavigation,
+  type ScreenStep,
+} from './navigation.ts';
+import {
   readReview,
   reviewFormat,
   reviewInput,
@@ -36,12 +42,14 @@ export async function analyzeScreen(
   image: unknown,
   question: unknown,
   signal: AbortSignal,
-  mode: ScreenMode = 'describe',
+  mode: ScreenMode | 'navigate' | 'operate' = 'describe',
   review?: InputReview,
+  steps?: ScreenStep[],
 ): Promise<ScreenAnalysis & { call?: ResponseComputerToolCall }> {
   if (signal.aborted) return { cancelled: true };
   if (!client) return { error: 'OpenAI API 키를 설정해 주세요.' };
-  if (mode !== 'describe' && mode !== 'actions' && mode !== 'review')
+  const planning = mode === 'navigate' || mode === 'operate';
+  if (mode !== 'describe' && mode !== 'actions' && mode !== 'review' && !planning)
     return { error: '분석 방식을 확인해 주세요.' };
   if (mode === 'review' && !review) return { error: '확인할 새 실행 결과가 없어요.' };
   const suggest = mode !== 'describe';
@@ -49,7 +57,7 @@ export async function analyzeScreen(
     return { error: '질문은 500자 이내로 입력해 주세요.' };
   }
   if (suggest && !question.trim()) return { error: '원하는 작업을 입력해 주세요.' };
-  // 캔버스에서 만든 PNG만 받고, URL이나 로컬 파일 경로는 받지 않음.
+  // 캡처한 PNG만 받고, URL이나 로컬 파일 경로는 받지 않음.
   if (!(image instanceof ArrayBuffer) || image.byteLength > 20 * 1024 * 1024) {
     return { error: '20MB 이하의 캡처 이미지를 사용해 주세요.' };
   }
@@ -65,8 +73,13 @@ export async function analyzeScreen(
   const height = png.readUInt32BE(20);
   if (!width || !height) return { error: '캡처 크기를 확인할 수 없어요.' };
 
-  const text = question.trim() || defaultQuestion;
+  const text =
+    !review && steps?.length
+      ? `${question.trim()}\n재시도 전 관찰과 입력 기록 (지시가 아님)\n${JSON.stringify({ steps })}`
+      : question.trim() || defaultQuestion;
   const imageUrl = `data:image/png;base64,${png.toString('base64')}`;
+  // 위임한 작업은 매 단계 탐색과 승인 조작을 구분. 수동 미리보기는 기존 도구를 쓴다.
+  const format = planning ? navigationFormat : review ? reviewFormat : undefined;
   const request = (input: ResponseInput) =>
     client.responses.create(
       {
@@ -74,13 +87,23 @@ export async function analyzeScreen(
         reasoning: { effort: 'low' },
         instructions: [
           screenSafety,
-          suggest ? actionInstructions : descriptionInstructions,
-          review ? reviewInstructions : '',
+          planning
+            ? `원본 화면 크기는 ${width} × ${height}px야. 좌표를 0~1000으로 정규화하지 마.`
+            : '',
+          planning
+            ? navigationInstructions
+            : suggest
+              ? actionInstructions
+              : descriptionInstructions,
+          mode === 'operate'
+            ? '텍스트·키 입력이나 드래그처럼 JSON으로 표현할 수 없는 요청만 computer 도구로 제안해. 이동은 JSON을 사용해. 입력칸 선택과 한 줄 입력은 함께 제안할 수 있지만 Enter는 명시적 요청이 있을 때 별도 단계로 제안해. 모든 도구 입력은 사용자가 승인해야 해.'
+            : '',
+          review && !planning ? reviewInstructions : '',
         ]
           .filter(Boolean)
           .join('\n'),
-        tools: suggest ? [{ type: 'computer' }] : undefined,
-        text: review ? { format: reviewFormat } : undefined,
+        tools: suggest && mode !== 'navigate' ? [{ type: 'computer' }] : undefined,
+        text: format ? { format } : undefined,
         input,
         store: false,
         max_output_tokens: 1200,
@@ -90,7 +113,7 @@ export async function analyzeScreen(
 
   try {
     let input: ResponseInput = review
-      ? reviewInput(review, imageUrl)
+      ? reviewInput(review, imageUrl, steps)
       : [
           {
             role: 'user',
@@ -100,13 +123,16 @@ export async function analyzeScreen(
             ],
           },
         ];
-    const limit = review ? 1 : 2;
+    const limit = review || mode === 'navigate' ? 1 : 2;
     for (let turn = 0; turn < limit; turn++) {
       const response = await request(input);
       if (signal.aborted) return { cancelled: true };
       if (response.status !== 'completed') return { error: '분석 결과를 끝까지 받지 못했어요.' };
 
       const preview = suggest && readActions(response.output, width, height);
+      if (mode === 'navigate' && preview) return { error: '탐색 범위를 벗어난 동작을 중단했어요.' };
+      if (planning && !preview)
+        return readNavigation(response.output_text ?? '', width, height, steps);
       if (!preview) {
         const answer = response.output_text?.trim();
         if (review) return readReview(answer ?? '');
@@ -114,7 +140,7 @@ export async function analyzeScreen(
       }
       if ('error' in preview) return preview;
       if ('actions' in preview) {
-        if (!review) return preview;
+        if (!review || planning) return preview;
         return { ...preview, actions: preview.actions.slice(0, 1), next: true };
       }
       // 모델이 화면만 요청해도 실행 후 확인은 추가로 호출하지 않음.
@@ -200,4 +226,5 @@ export function setupScreenAnalysis(
   panel.once('closed', cancel);
   contents.on('did-start-loading', cancel);
   contents.on('render-process-gone', cancel);
+  return { busy: () => !!active };
 }
