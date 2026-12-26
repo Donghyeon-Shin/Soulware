@@ -3,9 +3,9 @@ import { codexLoginLabels } from '../../app/lib/status/codex.ts';
 import { isAlwaysAllowed } from '../approval/settings.ts';
 import { askInWindow, type AskForApproval } from '../codex/approval.ts';
 import { runCodexTask } from '../codex/index.ts';
-import type { prepareApp } from '../computerUse/prepareApp';
-import type { createAppLauncher, OpenMissingApp } from './appLauncher';
-import { appNames } from './appName.ts';
+import type { prepareApp, ResolveMissingApp } from '../computerUse/prepareApp';
+import type { createAppLauncher } from './appLauncher';
+import { appNames, normalizeAppName } from './appName.ts';
 import { codexConcurrency, type createTaskManager } from './index.ts';
 import { codexLiveResult, maxCommentaryTokens } from './liveResult.ts';
 import type { Task, TaskReport, TaskUpdate } from './types';
@@ -140,18 +140,23 @@ function releaseSlot() {
   waiting.values().next().value?.();
 }
 
+// 앱 조회도 일반 작업과 같은 동시 실행 한도 안에서 처리한다.
+export async function tryCodexSlot<T>(run: () => Promise<T>) {
+  if (active >= codexConcurrency) return;
+  active++;
+  try {
+    return await run();
+  } finally {
+    releaseSlot();
+  }
+}
+
 // 화면을 점유한 채 Codex를 오래 기다렸다가 뒤늦게 조작하지 않는다.
-export function withCodexSlot(open: OpenMissingApp): OpenMissingApp {
-  return async (find, signal) => {
-    if (active >= codexConcurrency)
-      return { error: 'Codex가 다른 작업 중이라 앱을 열지 못했어요.' };
-    active++;
-    try {
-      return await open(find, signal);
-    } finally {
-      releaseSlot();
-    }
-  };
+export function withCodexSlot(resolveApp: ResolveMissingApp): ResolveMissingApp {
+  return async (find, signal) =>
+    (await tryCodexSlot(() => resolveApp(find, signal))) ?? {
+      error: 'Codex가 다른 작업 중이라 앱을 확인하지 못했어요.',
+    };
 }
 
 // 최초 상태는 분석 응답으로 돌려주고, 승인 대기와 최종 결과는 같은 위임 ID로 갱신
@@ -255,7 +260,11 @@ export function startCodexTask(
           : await options.prepareApp(names, signal, false, windowAction, open);
         if (signal.aborted || 'stopped' in app) return update({ status: 'cancelled' });
         if ('question' in app) return update({ status: 'clarifying', question: app.question });
-        if ('result' in app) return update({ status: 'completed', result: app.result });
+        if ('result' in app) {
+          if (names.includes(targetAppName))
+            manager.verifiedApps.add(normalizeAppName(targetAppName));
+          return update({ status: 'completed', result: app.result });
+        }
         return update({
           status: 'failed',
           error: 'error' in app ? app.error : '앱 창을 확인하지 못했어요.',

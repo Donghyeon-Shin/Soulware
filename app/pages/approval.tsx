@@ -1,4 +1,5 @@
 import { createRoot } from 'react-dom/client';
+import CloseAppApproval from '~/components/approval/closeAppApproval';
 import CodexApproval from '~/components/approval/codexApproval';
 import ComputerUseApproval from '~/components/approval/computerUseApproval';
 import { playApprovalSound } from '~/lib/approvalSound';
@@ -8,6 +9,8 @@ const request = await window.approval.read();
 createRoot(document.getElementById('root')!).render(
   request.kind === 'computerUse' ? (
     <ComputerUseApproval request={request} />
+  ) : request.kind === 'closeApp' ? (
+    <CloseAppApproval request={request} />
   ) : (
     <CodexApproval request={request} />
   ),

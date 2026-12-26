@@ -1,7 +1,11 @@
 import { basename } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { Rectangle } from 'electron';
 import koffi from 'koffi';
 import { matchesAppName } from '../task/appName.ts';
+
+export type AppProcess = { pid: number; executable: string };
+export type CloseResult = 'closed' | 'changed' | 'unavailable' | 'pending' | 'unknown';
 
 export type AppWindow = {
   root: number;
@@ -87,6 +91,8 @@ export function createWindowsApp() {
   const foreground = user.func('uintptr_t __stdcall GetForegroundWindow()');
   const show = user.func('int __stdcall ShowWindowAsync(uintptr_t, int)');
   const activate = user.func('int __stdcall SetForegroundWindow(uintptr_t)');
+  const post = user.func('int __stdcall PostMessageW(uintptr_t, uint32_t, uintptr_t, intptr_t)');
+  const wait = kernel.func('uint32_t __stdcall WaitForSingleObject(uintptr_t, uint32_t)');
   const productNames = createProductReader();
 
   // 일부 스토어 앱은 ApplicationFrameHost가 창을 표시한다. 실제 앱의 CoreWindow 소유 프로세스도 대조한다.
@@ -133,9 +139,9 @@ export function createWindowsApp() {
     };
   }
 
-  function find(names: readonly string[], bounds: Rectangle, includeHidden = false) {
+  function find(target: readonly string[] | AppProcess, bounds: Rectangle, includeHidden = false) {
     const windows: AppWindow[] = [];
-    if (!names.length) return { windows, running: false };
+    if (!('pid' in target) && !target.length) return { windows, running: false };
 
     // 트레이에만 남아 창이 없는 경우도 구분한다. 실행 파일별 판정은 이번 조회에서만 공유.
     const ids = new Uint32Array(8192);
@@ -148,6 +154,7 @@ export function createWindowsApp() {
     const length = new Uint32Array(1);
     for (const pid of ids.subarray(0, used[0] / 4)) {
       if (!pid || pid === process.pid) continue;
+      if ('pid' in target && pid !== target.pid) continue;
       const handle = open(0x1000, 0, pid); // PROCESS_QUERY_LIMITED_INFORMATION
       if (!handle) continue;
       try {
@@ -158,6 +165,11 @@ export function createWindowsApp() {
       }
       const file = buffer.toString('utf16le', 0, length[0] * 2);
       if (!/^[a-z]:\\/i.test(file)) continue;
+      // Codex가 찾은 후보는 해당 PID의 실제 실행 파일명으로만 검증한다.
+      if ('pid' in target) {
+        if (basename(file).toLowerCase() === target.executable.toLowerCase()) matched.add(pid);
+        continue;
+      }
       if (!files.has(file)) {
         const executable = basename(file).replace(/\.exe$/i, '');
         // 런처와 업데이트 도구가 본 앱과 같은 제품명을 쓰는 경우가 있다.
@@ -166,8 +178,8 @@ export function createWindowsApp() {
         );
         files.set(
           file,
-          matchesAppName(executable, names) ||
-            (!helper && productNames(file).some((name) => matchesAppName(name, names))),
+          matchesAppName(executable, target) ||
+            (!helper && productNames(file).some((name) => matchesAppName(name, target))),
         );
       }
       if (files.get(file)) matched.add(pid);
@@ -187,8 +199,43 @@ export function createWindowsApp() {
     return { windows: includeHidden || !displayed.length ? windows : displayed, running: true };
   }
 
+  // 동일한 창에 정상 종료를 한 번 요청하고, 창이 가려져도 프로세스 핸들로 종료를 확인한다.
+  async function closeApp(
+    target: AppWindow,
+    bounds: Rectangle,
+    signal: AbortSignal,
+  ): Promise<CloseResult> {
+    signal.throwIfAborted();
+    const handle = open(0x00100000, 0, target.contentPid ?? target.pid); // SYNCHRONIZE
+    if (!handle) return 'unavailable';
+    try {
+      const current = inspect(target.root, bounds);
+      if (
+        !current?.foreground ||
+        !current.onDisplay ||
+        current.hidden ||
+        current.minimized ||
+        current.pid !== target.pid ||
+        current.contentPid !== target.contentPid ||
+        wait(handle, 0) !== 258 // WAIT_TIMEOUT
+      )
+        return 'changed';
+      if (!post(target.root, 0x0010, 0, 0)) return 'unavailable'; // WM_CLOSE
+      for (let attempt = 0; attempt < 50; attempt++) {
+        await delay(100, undefined, { signal });
+        const state = wait(handle, 0);
+        if (state === 0) return 'closed';
+        if (state !== 258) return 'unknown';
+      }
+      return 'pending';
+    } finally {
+      close(handle);
+    }
+  }
+
   return {
     find,
+    closeApp,
     inspect,
     foreground: (): number => foreground(),
     restore(root: number, minimized: boolean) {

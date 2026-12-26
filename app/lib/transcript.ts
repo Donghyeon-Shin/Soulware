@@ -36,7 +36,7 @@ export function transcriptReducer(lines: TranscriptLine[], part: TranscriptLine 
   return updated;
 }
 
-const historyLimit = 6;
+const historyLimit = 12;
 const maxLineLength = 8192;
 
 function validText(text: unknown) {
@@ -48,6 +48,7 @@ export function getTaskContext(
   parts: TranscriptLine[],
   previousOffsetMs: number,
   offsetMs: number,
+  lastResult?: { id: string; startMs: number },
 ): TaskContext {
   const available = parts.filter((part) => part.startMs <= offsetMs);
   // AI가 중간에 짧게 맞장구쳐도 사용자의 한 문장은 이어 붙임
@@ -76,21 +77,30 @@ export function getTaskContext(
     .trim();
   const requestStart = utterances[0]?.startMs ?? Infinity;
 
-  const recentConversation = available
+  const history = available
     .filter((part) => part.startMs < requestStart)
     .reduce<TranscriptLine[]>(transcriptReducer, [])
-    .filter((line) => validText(line.text))
+    .filter((line) => validText(line.text));
+  const recentConversation = history
     .slice(-historyLimit)
     .map(({ speaker, text }) => ({ speaker, text: text.trim() }));
+  // 오래된 결과나 사용자가 말하기 시작한 뒤 도착한 결과는 이번 발화와 연결하지 않는다.
+  const beforeHistory = history.at(-historyLimit - 1);
+  const inContext =
+    lastResult &&
+    lastResult.startMs < requestStart &&
+    (!beforeHistory || lastResult.startMs > beforeHistory.endMs);
   return {
     originalRequest: validText(originalRequest) ? originalRequest : undefined,
     recentConversation,
+    ...(inContext && originalRequest ? { lastResultId: lastResult.id } : {}),
   };
 }
 
 // Main에서 IPC로 받은 대화의 화자와 길이 검사
 export function isTaskContext(value: unknown): value is TaskContext {
   if (!value || typeof value !== 'object' || !('recentConversation' in value)) return false;
+  if ('lastResultId' in value && typeof value.lastResultId !== 'string') return false;
   if (
     'originalRequest' in value &&
     value.originalRequest !== undefined &&

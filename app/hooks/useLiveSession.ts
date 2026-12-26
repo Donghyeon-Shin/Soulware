@@ -137,7 +137,12 @@ export function useLiveSession(
       // 위임 이벤트보다 늦게 도착하는 마지막 자막 조각을 잠시 기다린다.
       await new Promise((resolve) => window.setTimeout(resolve, 400));
       if (disposed || !track.enabled) return;
-      const context = getTaskContext(taskParts, range.afterMs, range.offsetMs);
+      const context = getTaskContext(
+        taskParts,
+        range.afterMs,
+        range.offsetMs,
+        feedback.latestResult(),
+      );
       const lastQuestion = feedback.latestQuestion();
       let lastQuestionId: string | undefined;
       if (lastQuestion) {

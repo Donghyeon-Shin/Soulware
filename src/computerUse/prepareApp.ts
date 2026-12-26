@@ -1,15 +1,30 @@
 import { screen } from 'electron';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { TaskAnalysis } from '../task/types';
-import type { OpenMissingApp } from '../task/appLauncher';
-import { createWindowsApp, type AppWindow } from './windowsApp.ts';
+import {
+  createWindowsApp,
+  type AppProcess,
+  type AppWindow,
+  type CloseResult,
+} from './windowsApp.ts';
 
 let windows: ReturnType<typeof createWindowsApp> | undefined;
+
+export type FindApp = (candidate?: AppProcess) => { windows: AppWindow[]; running: boolean };
+export type ResolveMissingApp = (
+  find: FindApp,
+  signal: AbortSignal,
+) => Promise<
+  | { windows: AppWindow[]; launched: boolean; identified?: boolean }
+  | { error: string }
+  | { stopped: 'cancelled' }
+>;
 
 export type ReadyApp = {
   displayId: number;
   action: string;
   foreground: (afterInput: boolean) => AppWindow | undefined;
+  close: () => Promise<CloseResult>;
 };
 
 // 창을 준비할 때 고른 모니터와 프로세스에만 이후의 화면 작업을 허용한다.
@@ -18,7 +33,7 @@ export async function prepareApp(
   signal: AbortSignal,
   useForeground: boolean,
   windowAction: TaskAnalysis['windowAction'],
-  openMissing?: OpenMissingApp,
+  resolveMissing?: ResolveMissingApp,
 ): Promise<
   | ReadyApp
   | { action: string; result: string }
@@ -36,13 +51,14 @@ export async function prepareApp(
   const initial = newWindow ? api.find(names, bounds, true) : api.find(names, bounds);
   let matches = initial.windows;
   let launched = false;
+  let identified = false;
   if (newWindow) {
-    if (!openMissing) return { error: '새 창을 열 수 없어요.' };
+    if (!resolveMissing) return { error: '새 창을 열 수 없어요.' };
     // 브라우저는 같은 프로세스에서 새 창을 열 수 있으므로 기존 창 핸들만 제외한다.
     const existing = new Set(initial.windows.map((window) => window.root));
     const added = (list: AppWindow[]) =>
       list.filter((window) => !window.hidden && !existing.has(window.root));
-    const ready = await openMissing(() => {
+    const ready = await resolveMissing(() => {
       const windows = added(api.find(names, bounds).windows);
       return { windows, running: windows.length > 0 };
     }, signal);
@@ -52,12 +68,13 @@ export async function prepareApp(
     if (!matches.length) return { error: `${names[0]} 새 창을 확인하지 못했어요.` };
     if (matches.length > 1)
       return { question: '새 창이 여러 개야. 사용할 창을 맨 앞으로 가져온 다음 알려 줄래?' };
-  } else if (!matches.length && !initial.running && openMissing && !useForeground) {
-    const ready = await openMissing(() => api.find(names, bounds), signal);
+  } else if (!matches.length && !initial.running && resolveMissing) {
+    const ready = await resolveMissing((candidate) => api.find(candidate ?? names, bounds), signal);
     signal.throwIfAborted();
     if (!('windows' in ready)) return ready;
     matches = ready.windows;
     launched = ready.launched;
+    identified = !!ready.identified;
   }
   if (!matches.length) {
     return {
@@ -79,7 +96,7 @@ export async function prepareApp(
 
   const { root, pid, contentPid, minimized, hidden } = target;
   const changed = { error: '대상 창이 닫혔거나 다른 모니터로 이동했어요. 다시 확인해 주세요.' };
-  const action = launched
+  const windowActionLabel = launched
     ? '실행 후 전경 창 확인'
     : hidden
       ? '숨겨진 창 복원'
@@ -88,6 +105,7 @@ export async function prepareApp(
         : target.foreground
           ? '전경 창 확인'
           : '창 활성화';
+  const action = identified ? `Codex로 앱 식별 · ${windowActionLabel}` : windowActionLabel;
   signal.throwIfAborted();
   if (windowAction !== 'minimize' && (hidden || minimized)) api.restore(root, minimized);
 
@@ -142,7 +160,12 @@ export async function prepareApp(
         };
       if (windowAction === 'show' || windowAction === 'open')
         return { action, result: `${names[0]} 창이 맨 앞에 있는 걸 확인했어요.` };
-      return { displayId: display.id, action, foreground };
+      return {
+        displayId: display.id,
+        action,
+        foreground,
+        close: () => api.closeApp(current, bounds, signal),
+      };
     }
     if (!requested) {
       api.activate(root);

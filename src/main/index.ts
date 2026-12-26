@@ -24,8 +24,11 @@ import { prepareApp } from '../computerUse/prepareApp';
 import { createTaskManager, managerReport } from '../task';
 import { analyzeTask } from '../task/analyze';
 import { createAppLauncher } from '../task/appLauncher';
+import { createAppCandidateLookup, createAppLookup, lookupStartApp } from '../task/appLookup';
+import { tryCodexSlot } from '../task/codex';
 import { setupComputerUse } from '../task/computerUse';
 import { startOrchestrator } from '../task/orchestrator';
+import { createScreenPlanner } from '../task/screenPlanner';
 import { resolveWorkingDirectory } from '../task/workingDirectory';
 import { createVrmWindow } from '../vrm';
 import { createLiveSession, openai } from './openai';
@@ -130,8 +133,10 @@ app.whenReady().then(() => {
   const inputs = setupInput(win, isAppFrame, capture.recapture, effect.start, isPreviewFrame);
   const previewAnalysis = devMode && setupScreenAnalysis(win, openai, isPreviewFrame, inputs);
   const prepareLaunch = createAppLauncher(app.getVersion());
+  const prepareLookup = createAppLookup(app.getVersion());
+  const lookupWithCodex = createAppCandidateLookup(app.getVersion());
   const computerUse = setupComputerUse(
-    openai,
+    createScreenPlanner(openai),
     capture,
     inputs,
     askScreenInWindow,
@@ -221,6 +226,7 @@ app.whenReady().then(() => {
       delegationId,
       context.originalRequest,
       context.recentConversation, // 최근 대화 내역
+      context.lastResultId,
     );
     const result = { id: task.id, number: task.number, status: task.status };
     // 개발 모드에서만 실제로 등록된 원문과 대화를 확인할 수 있음
@@ -237,7 +243,16 @@ app.whenReady().then(() => {
     if (lastQuestionId !== undefined && typeof lastQuestionId !== 'string') return;
     const manager = taskManager;
     const { signal } = taskController;
-    const task = await analyzeTask(openai, manager, id, signal, lastQuestionId);
+    const task = await analyzeTask(
+      openai,
+      manager,
+      id,
+      signal,
+      lastQuestionId,
+      async (names, lookupSignal) =>
+        (await lookupStartApp(names, lookupSignal)) ??
+        tryCodexSlot(() => lookupWithCodex(names, lookupSignal)),
+    );
     if (!task) {
       const previous = manager.get(id);
       if (manager !== taskManager && previous && !previous.changedBy) {
@@ -254,6 +269,7 @@ app.whenReady().then(() => {
       computerUse,
       prepareApp,
       prepareLaunch,
+      prepareLookup,
       version: app.getVersion(),
       resolveCwd: (requested, previous) =>
         resolveWorkingDirectory(requested, previous, (folder) => app.getPath(folder)),

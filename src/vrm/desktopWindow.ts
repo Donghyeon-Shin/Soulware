@@ -92,38 +92,46 @@ export function setupDesktopWindow(
     return { x, y: y + height - size.height, width: size.width, height: size.height };
   }
 
-  function fitWindow() {
-    // 왼쪽 아래를 고정하고, 화면 밖으로 넘칠 때만 위치를 보정
-    const { x, y, width, height } = avatarBounds();
-    const area = screen.getDisplayMatching(win.getContentBounds()).workArea;
-    win.setContentBounds({
-      x: Math.max(area.x, Math.min(x, area.x + area.width - width)),
-      y: Math.max(area.y, Math.min(y, area.y + area.height - height)),
-      width,
-      height,
-    });
+  // 연속 확대 중에는 창을 매번 늘리지 않고 현재 위치에서 확보 가능한 공간만 미리 쓴다.
+  function fitWindow(reserve = false) {
+    const bounds = win.getContentBounds();
+    const area = screen.getDisplayMatching(bounds).workArea;
+    const right = area.x + area.width;
+    const x = Math.max(area.x, Math.min(bounds.x, right - size.width));
+    const bottom = Math.max(
+      area.y + size.height,
+      Math.min(bounds.y + bounds.height, area.y + area.height),
+    );
+    const limit = reserve ? windowSize(200, area) : size;
+    const width = Math.min(limit.width, right - x);
+    const height = Math.min(limit.height, bottom - area.y);
+    const y = bottom - height;
+    if (bounds.x !== x || bounds.y !== y || bounds.width !== width || bounds.height !== height)
+      win.setContentBounds({ x, y, width, height });
   }
 
-  let shrinkTimer: NodeJS.Timeout | undefined;
-  win.once('closed', () => clearTimeout(shrinkTimer));
+  let fitTimer: NodeJS.Timeout | undefined;
+  win.once('closed', () => clearTimeout(fitTimer));
+  contents.ipc.on('vrm:scale-finished', (event, width, height) => {
+    if (!isViewer(event) || width !== size.width || height !== size.height) return;
+    clearTimeout(fitTimer);
+    fitWindow();
+  });
 
   contents.ipc.handle('vrm:scale', (event, action) => {
     if (!isViewer(event)) return;
     if (action === 'current') return size;
     if (action !== 'larger' && action !== 'smaller' && action !== 'reset') return;
 
-    const bounds = avatarBounds();
     const next = action === 'reset' ? 100 : size.percent + (action === 'larger' ? 10 : -10);
-    const { workArea } = screen.getDisplayMatching(bounds);
+    const { workArea } = screen.getDisplayMatching(avatarBounds());
     size = windowSize(Math.max(50, Math.min(200, next)), workArea);
+    const bounds = win.getContentBounds();
+    if (size.width > bounds.width || size.height > bounds.height) fitWindow(true);
 
-    // 확대 전에 공간을 확보하고, 축소할 때는 240ms 줌이 끝난 뒤 창을 줄임
-    clearTimeout(shrinkTimer);
-    if (size.width < win.getContentBounds().width) {
-      shrinkTimer = setTimeout(fitWindow, 320);
-    } else {
-      fitWindow();
-    }
+    // 렌더러가 로딩 중이거나 재시작해도 큰 투명 창이 남지 않도록 복구한다.
+    clearTimeout(fitTimer);
+    fitTimer = setTimeout(fitWindow, 1000);
     return size;
   });
   return avatarBounds;

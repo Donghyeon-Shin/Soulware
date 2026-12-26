@@ -51,7 +51,7 @@ function VrmViewer() {
     let observer: ResizeObserver | undefined;
     let avatar: VRM | undefined;
     let frame = 0;
-    let zoomFrame = 0;
+    let zoomAnimation: Animation | undefined;
     let timer = 0;
 
     async function showModel() {
@@ -116,19 +116,19 @@ function VrmViewer() {
         view.render(scene, camera);
       }
 
-      let visibleWidth = 0;
+      let targetWidth = 0;
 
       function resize() {
         const { clientWidth: width, clientHeight: height } = container;
         if (!width || !height) return;
-        if (desktop && width === visibleWidth && !zoomFrame) return;
+        if (desktop && width === targetWidth) return;
         aspect = width / height;
         idleHeight = THREE.MathUtils.clamp(
           gestureWidth / aspect,
           modelHeight * 0.28,
           modelHeight * 0.4,
         );
-        // 키보드 아래로 나온 팔꿈치까지 버튼에 가리지 않도록 여유를 두도록 설정
+        // 키보드 아래로 나온 팔꿈치까지 버튼에 가리지 않도록 여유를 둔다.
         const controlsHeight = desktop ? 0 : width < 360 ? 150 : width < 800 ? 110 : 72;
         const available = Math.max(0.5, 0.96 - controlsHeight / height);
         const elbowMargin = 0.015;
@@ -137,51 +137,34 @@ function VrmViewer() {
           (bounds.max.y - keyboard.bottom + elbowMargin) / available,
           keyboard.width / aspect,
         );
-        // 양옆으로 뻗은 검지와 아래로 내린 손까지 화면에 담는다.
         pointingHeight = Math.max(idleHeight, 0.62 / available, 0.76 / aspect);
-        if (desktop && visibleWidth) return zoomTo(width, height);
-        visibleWidth = width;
-        view.setSize(width, height);
-        render();
-      }
 
-      function zoomTo(width: number, height: number) {
-        // 창 크기 변경이 렌더러에 반영되기 전에도 확대할 목표 크기를 먼저 확보한다.
-        const continuing = zoomFrame !== 0;
-        cancelAnimationFrame(zoomFrame);
-        if (width > surface.clientWidth) view.setSize(width, height);
-        const { clientWidth: canvasWidth, clientHeight: canvasHeight } = surface;
-        const from = visibleWidth;
-        const start = performance.now();
-
-        function zoom(now: number) {
-          const t = THREE.MathUtils.clamp((now - start) / 240, 0, 1);
-          if (t === 1) {
-            zoomFrame = 0;
-            visibleWidth = width;
-            if (canvasWidth !== width || canvasHeight !== height) view.setSize(width, height);
-            render();
-            return;
-          }
-
-          // 연타할 때는 현재 크기에서 바로 이어가고, 마지막에만 감속한다.
-          const progress = continuing ? t * (2 - t) : THREE.MathUtils.smoothstep(t, 0, 1);
-          visibleWidth = THREE.MathUtils.lerp(from, width, progress);
-          const visibleHeight = visibleWidth / aspect;
-          // 왼쪽 아래를 고정하고 카메라에서 소수점 단위까지 확대한다.
-          camera.setViewOffset(
-            visibleWidth,
-            visibleHeight,
-            0,
-            visibleHeight - canvasHeight,
-            canvasWidth,
-            canvasHeight,
-          );
+        const animateSize = desktop && targetWidth > 0;
+        targetWidth = width;
+        if (!animateSize) {
+          view.setSize(width, height);
           render();
-          camera.clearViewOffset();
-          zoomFrame = requestAnimationFrame(zoom);
+          return;
         }
-        zoom(start);
+
+        // 연타하면 실제로 보이는 크기에서 이어간다. WebGL 해상도는 줌이 끝날 때만 바꾼다.
+        const from = surface.getBoundingClientRect().width;
+        const base = surface.clientWidth;
+        const continuing = !!zoomAnimation;
+        zoomAnimation?.cancel();
+        const animation = surface.animate(
+          [{ transform: `scale(${from / base})` }, { transform: `scale(${width / base})` }],
+          { duration: 240, easing: continuing ? 'ease-out' : 'ease-in-out', fill: 'forwards' },
+        );
+        zoomAnimation = animation;
+        animation.onfinish = () => {
+          if (disposed || zoomAnimation !== animation) return;
+          if (base !== width || surface.clientHeight !== height) view.setSize(width, height);
+          render();
+          animation.cancel();
+          zoomAnimation = undefined;
+          window.vrmWindow.finishScale(width, height);
+        };
       }
 
       const start = performance.now();
@@ -232,8 +215,7 @@ function VrmViewer() {
           eyeLevel,
           camera,
         });
-        // 확대·축소 중에는 zoom이 화면 주사율에 맞춰 그린다. 물리 계산 주기는 유지한다.
-        if (!zoomFrame) render();
+        render();
         // 고주사율 화면에서도 다음 프레임 직전까지는 쉬고, 마지막 10ms만 화면 갱신에 맞춘다.
         timer = window.setTimeout(requestFrame, nextFrame - performance.now() - 10);
       }
@@ -258,7 +240,7 @@ function VrmViewer() {
       disposed = true;
       window.clearTimeout(timer);
       cancelAnimationFrame(frame);
-      cancelAnimationFrame(zoomFrame);
+      zoomAnimation?.cancel();
       observer?.disconnect();
       VRMUtils.deepDispose(scene);
       renderer?.dispose();
@@ -274,7 +256,11 @@ function VrmViewer() {
       )}
       style={size && { width: size.width, height: size.height }}
     >
-      <canvas ref={canvas} className='absolute bottom-0 left-0' aria-label='VRM Model' />
+      <canvas
+        ref={canvas}
+        className='absolute bottom-0 left-0 origin-bottom-left'
+        aria-label='VRM Model'
+      />
       {desktop && size && <AvatarControls percent={size.percent} onResize={resizeAvatar} />}
       {message && (
         <p role='status' className='relative rounded-xl bg-neutral-950/85 p-4 text-center'>

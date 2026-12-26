@@ -68,6 +68,7 @@ export function taskLabel({
   webSearch,
   sourceTaskNumber,
   statusAnswer,
+  screenProgress,
   capabilityAnswer,
   result,
   error,
@@ -84,6 +85,8 @@ export function taskLabel({
         : `후속 작업 · 위임 #${sourceTaskNumber} 참조 · ${name}`
       : name;
     if (selectedExecutor === 'computerUse') {
+      if (status === 'running' && screenProgress?.inputs)
+        return `${label} · ${screenProgress.inputs}단계 입력 후 화면 확인 중`;
       if (status === 'running') return `${label} 화면 작업 중`;
       if (status === 'awaitingApproval') return `${label} 동작 승인 대기 중`;
     }

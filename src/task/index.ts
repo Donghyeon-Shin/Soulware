@@ -63,6 +63,7 @@ export function createTaskManager(onStatusChange?: () => void) {
     delegationId: string,
     originalRequest?: string,
     recentConversation: Task['recentConversation'] = [],
+    lastResultId?: string,
   ): Task {
     if (!delegationId.trim()) throw new Error('위임 ID가 필요해요.');
 
@@ -70,12 +71,17 @@ export function createTaskManager(onStatusChange?: () => void) {
     const existing = list().find((task) => task.delegationId === delegationId);
     if (existing) return existing;
 
-    // 새 작업 생성
+    // 같은 라이브 세션에서 실제로 실행한 작업만 대화의 단서로 사용한다.
+    const last = lastResultId ? tasks.get(lastResultId) : undefined;
     const task: Task = Object.freeze({
       id: randomUUID(),
       number: tasks.size + 1,
       delegationId, // 위임 ID
       originalRequest,
+      lastResultNumber:
+        last?.executor && (last.status === 'completed' || last.status === 'failed')
+          ? last.number
+          : undefined,
       recentConversation: Object.freeze(
         recentConversation.map(({ speaker, text }) => Object.freeze({ speaker, text })),
       ),
@@ -128,6 +134,7 @@ export function createTaskManager(onStatusChange?: () => void) {
           ? Object.freeze(change.changedBy)
           : undefined,
       question: change.status === 'clarifying' ? change.question : undefined,
+      pendingApp: change.status === 'clarifying' ? change.pendingApp : undefined,
       executor: hasPlan ? change.executor : task.executor,
       instruction: hasPlan ? change.instruction : task.instruction,
       result: hasResult ? change.result : undefined,
@@ -174,12 +181,24 @@ export function createTaskManager(onStatusChange?: () => void) {
     if (source?.status === 'completed' && source.executor && source.result?.trim()) return source;
   }
 
-  function failedScreenTask(analysis: TaskAnalysis, currentNumber: number) {
+  function retrySource(analysis: TaskAnalysis, currentNumber: number) {
     const target = analysis.targetTaskNumber;
-    if (analysis.executor !== 'computerUse' || !target || target >= currentNumber) return;
+    if (!target || target >= currentNumber) return;
     const source = list()[target - 1];
     if (source?.status !== 'failed') return;
-    if (source.analysis?.executor === 'computerUse' && source.analysis.screenMode) return source;
+    const prior = source.analysis;
+    // Codex 재시도는 앱 실행에만 허용한다. 이전 파일 작업이나 명령은 반복하지 않는다.
+    if (
+      analysis.intent === 'retry' &&
+      (analysis.executor === 'codex' || analysis.executor === 'computerUse') &&
+      prior?.executor === 'codex' &&
+      (prior.windowAction === 'open' || prior.windowAction === 'newWindow') &&
+      prior.targetApp &&
+      prior.targetAppName
+    )
+      return source;
+    if (analysis.executor !== 'computerUse') return;
+    if (prior?.executor === 'computerUse' && prior.screenMode) return source;
     // 분석에서 멈춘 요청에는 복원할 실행 계획이 없다. 이번 분석이 원문을 다시 해석한다.
     if (analysis.intent === 'retry' && !source.analysis && source.originalRequest?.trim())
       return source;
@@ -196,7 +215,7 @@ export function createTaskManager(onStatusChange?: () => void) {
     if (!['new', 'correct', 'clarify', 'retry', 'followUp'].includes(intent) || !summary.trim())
       return;
     const source =
-      intent === 'retry' ? failedScreenTask(task.analysis, task.number) : followUpSource(task);
+      intent === 'retry' ? retrySource(task.analysis, task.number) : followUpSource(task);
     if ((intent === 'followUp' || intent === 'retry') && !source) return;
     const planned = update(id, { status, executor, instruction: summary });
     if (planned) return { ...track(planned, session), source };
@@ -239,22 +258,31 @@ export function createTaskManager(onStatusChange?: () => void) {
       return update(id, { status: 'failed', error: '이미 처리된 확인 질문이에요.' });
     }
 
-    // “다시 봐 줘”처럼 이번 발화에 대상이 없어도 원래 목표와 조작 범위를 유지한다.
+    if (
+      analysis.executor === 'llm' &&
+      ['correct', 'clarify', 'followUp'].includes(analysis.intent)
+    ) {
+      const number = analysis.targetTaskNumber;
+      const prior = number ? list()[number - 1] : undefined;
+      // Live가 직접 답한 대화에는 위임 번호가 없다. 완료된 LLM 답변을 고칠 땐 원문도 참고한다.
+      if (number === null && task.recentConversation.some((line) => line.speaker === 'AI'))
+        analysis = { ...analysis, intent: 'new' };
+      else if (prior?.executor === 'llm' && prior.status === 'completed' && prior.result?.trim())
+        analysis = { ...analysis, intent: 'followUp' };
+    }
+
+    // 원래 실행 계획만 복원하고 승인과 실행 상태는 새 작업에서 다시 확인한다.
     if (analysis.intent === 'retry') {
-      const source = failedScreenTask(analysis, task.number);
+      const source = retrySource(analysis, task.number);
       if (!source) {
-        return update(id, { status: 'clarifying', question: '어떤 화면 작업을 다시 확인할까?' });
+        return update(id, { status: 'clarifying', question: '어떤 작업을 다시 시도할까?' });
       }
-      const prior = source.analysis;
-      if (prior)
+      if (source.analysis)
         analysis = {
-          ...analysis,
-          summary: prior.summary,
-          screenMode: prior.screenMode,
-          targetApp: prior.targetApp,
-          targetAppName: prior.targetAppName,
-          windowAction: prior.windowAction,
-          windowMove: prior.windowMove,
+          ...source.analysis,
+          intent: 'retry',
+          answerTo: analysis.answerTo,
+          targetTaskNumber: source.number,
         };
     }
     // 완료된 창 이동의 폭이나 방향을 정정하면 새 승인으로 이어갈 후속 이동이다.
@@ -366,7 +394,7 @@ export function createTaskManager(onStatusChange?: () => void) {
     if (
       correctCodex ||
       intent === 'retry' ||
-      ((intent === 'correct' || intent === 'clarify') && failedScreenTask(analysis, current.number))
+      ((intent === 'correct' || intent === 'clarify') && retrySource(analysis, current.number))
     ) {
       // 같은 조회를 연달아 정정해도 늦게 도착한 이전 분석으로 다시 실행하지 않음
       for (const newer of list().slice(current.number).reverse()) {
@@ -405,6 +433,8 @@ export function createTaskManager(onStatusChange?: () => void) {
 
   return {
     create,
+    // 라이브 세션에서 실제 창이 확인된 제품명만 기억한다. 창 핸들과 PID는 재사용하지 않는다.
+    verifiedApps: new Set<string>(),
     get: (id: string) => tasks.get(id),
     list,
     update,

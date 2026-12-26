@@ -11,6 +11,7 @@
     "test:codex:connection": "node --experimental-strip-types --test scripts/test-codex-connection.mjs",
     "test:task": "node --experimental-strip-types --test scripts/test-task.mjs scripts/test-working-directory.mjs scripts/test-web-search.mjs scripts/test-screen-feedback.mjs scripts/test-app-launcher.mjs",
     "test:voice": "node --experimental-strip-types --test scripts/test-voice.mjs",
+    "test:vrm": "node --experimental-strip-types --experimental-test-module-mocks --test scripts/test-avatar-window.mjs",
     "test:capture": "node --experimental-strip-types --experimental-test-module-mocks --test scripts/test-capture.mjs scripts/test-screen-analysis.mjs scripts/test-click.mjs scripts/test-keyboard.mjs scripts/test-computer-use-task.mjs",
     "check": "tsc --noEmit",
     "format": "prettier --write app src electron.vite.config.ts",

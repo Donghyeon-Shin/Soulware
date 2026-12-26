@@ -55,63 +55,94 @@ export const navigationInstructions = [
   '전송·삭제·결제·다운로드·파일 실행·권한 부여·설정 변경 등은 탐색 분류를 사용하지 마. 명시적으로 요청한 조작 중 효과가 불명확하거나 승인이 필요한 왼쪽 클릭은 confirm_click으로 제안해. 요청과 무관한 조작은 금지야.',
 ].join('\n');
 
+// 형식 오류만 같은 화면으로 다시 판단한다. 잘못된 좌표나 지원하지 않는 동작은 여기 포함하지 않는다.
+function formatError(error: string) {
+  return { error, invalidFormat: true } as const;
+}
+
 export function readNavigation(
   text: string,
   width: number,
   height: number,
   steps: ScreenStep[] = [],
-): ActionPreview | { status: ReviewStatus; answer: string } {
-  const invalid = { error: '화면 분석 응답의 형식을 확인하지 못했어요.' };
+): ActionPreview | ReturnType<typeof formatError> | { status: ReviewStatus; answer: string } {
+  // 응답 원문이나 파싱 예외 대신 검증에 실패한 항목만 로그와 음성으로 전달한다.
+  if (!text.trim()) return formatError('화면 분석 응답이 비어 있어요.');
+  let value;
   try {
-    const { status, reason, fact, matched, windowTitle, x, y, scrollY } = JSON.parse(text);
-    if (
-      typeof fact !== 'string' ||
-      (matched === true && !fact.trim()) ||
-      (typeof matched !== 'boolean' && matched !== null)
-    )
-      return invalid;
-    if (['completed', 'blocked', 'uncertain'].includes(status)) {
-      const found = steps.find((step) => step.before?.matched)?.before;
-      if (found && matched === false)
-        return {
-          status: 'uncertain',
-          answer: `조작 전에 확인한 내용은 “${found.fact}”예요. 현재 화면에서는 같은 상태를 확인할 수 없어요.`,
-        };
-      return readReview(text);
-    }
-    if (!targets.includes(status) && status !== 'confirm_click') return invalid;
-    if (typeof reason !== 'string' || !reason.trim()) return invalid;
-    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || x >= width || y < 0 || y >= height)
-      return { error: '제안된 위치가 비어 있거나 화면 범위를 벗어났어요.' };
-    let action: ComputerAction;
-    if (status === 'scroll') {
-      if (!Number.isInteger(scrollY) || !scrollY || Math.abs(scrollY) > 2000)
-        return { error: '제안된 스크롤 거리를 확인하지 못했어요.' };
-      action = { type: 'scroll', x, y, scroll_x: 0, scroll_y: scrollY };
-    } else if (status === 'open_row' || status === 'folder') {
-      action = { type: 'double_click', x, y, keys: null };
-    } else {
-      action = { type: 'click', x, y, button: 'left' };
-    }
-    const before = { fact: fact.trim().slice(0, 200), matched };
-    const preview = { actions: [action], before };
-    if (status === 'confirm_click' || requiresApproval(reason)) return preview;
-    if (status === 'open_row' && (typeof windowTitle !== 'string' || !windowTitle.trim()))
-      return preview;
-    return {
-      ...preview,
-      navigation: status,
-      windowTitle: status === 'open_row' ? windowTitle.trim() : undefined,
-    };
+    value = JSON.parse(text);
   } catch {
-    return invalid;
+    return formatError('화면 분석 응답을 JSON으로 읽지 못했어요.');
   }
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    return formatError('화면 분석 응답이 JSON 객체 형식이 아니에요.');
+  const { status, reason, fact, matched, windowTitle, x, y, scrollY } = value;
+  if (typeof status !== 'string' || !status.trim())
+    return formatError('화면 분석 응답에 진행 상태가 빠졌어요.');
+  const target = targets.find((name) => name === status);
+  const finished = ['completed', 'blocked', 'uncertain'].includes(status);
+  if (!target && !finished && status !== 'confirm_click')
+    return { error: '화면 분석에서 지원하지 않는 동작이나 상태를 받았어요.' };
+  if (typeof fact !== 'string' || (matched === true && !fact.trim()))
+    return formatError('화면 분석 응답에 관찰한 내용이 빠졌어요.');
+  if (typeof matched !== 'boolean' && matched !== null)
+    return formatError('화면 분석 응답의 조건 일치 여부가 잘못됐어요.');
+  if (typeof reason !== 'string' || !reason.trim())
+    return formatError('화면 분석 응답에 판단 근거가 빠졌어요.');
+  if (finished) {
+    const found = steps.find((step) => step.before?.matched)?.before;
+    if (found && matched === false)
+      return {
+        status: 'uncertain',
+        answer: `조작 전에 확인한 내용은 “${found.fact}”예요. 현재 화면에서는 같은 상태를 확인할 수 없어요.`,
+      };
+    return readReview(text);
+  }
+  if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || x >= width || y < 0 || y >= height)
+    return { error: '제안된 위치가 비어 있거나 화면 범위를 벗어났어요.' };
+  let action: ComputerAction;
+  if (status === 'scroll') {
+    if (!Number.isInteger(scrollY) || !scrollY || Math.abs(scrollY) > 2000)
+      return { error: '제안된 스크롤 거리를 확인하지 못했어요.' };
+    action = { type: 'scroll', x, y, scroll_x: 0, scroll_y: scrollY };
+  } else if (status === 'open_row' || status === 'folder') {
+    action = { type: 'double_click', x, y, keys: null };
+  } else {
+    action = { type: 'click', x, y, button: 'left' };
+  }
+  const before = { fact: fact.trim().slice(0, 200), matched };
+  const preview = { actions: [action], before };
+  if (!target || requiresApproval(reason)) return preview;
+  if (status === 'open_row' && (typeof windowTitle !== 'string' || !windowTitle.trim()))
+    return preview;
+  return {
+    ...preview,
+    navigation: target,
+    windowTitle: status === 'open_row' ? windowTitle.trim() : undefined,
+  };
 }
 
 export function requiresApproval(text: string) {
   return /전송(?!된|받은)|보내(?!\s*(?:준|주신|온|주셨|진))|삭제|지워|결제|구매|송금|설치|허용|업로드|다운로드|로그인|비밀번호|인증|제출|가입|구독|저장|실행(?!\s*중)|\b(send|delete|pay|buy|install|submit|allow|download|upload)\b/i.test(
     text,
   );
+}
+
+// 드래그 경로 중간점과 미세한 좌표 차이 때문에 동일한 시도를 계속 허용하지 않는다.
+export function sameAttempt(previous: ComputerAction, next: ComputerAction) {
+  if (previous.type !== next.type) return false;
+  if (previous.type === 'scroll' && next.type === 'scroll')
+    return (
+      Math.sign(previous.scroll_x) === Math.sign(next.scroll_x) &&
+      Math.sign(previous.scroll_y) === Math.sign(next.scroll_y)
+    );
+  const near = (a: { x: number; y: number }, b: { x: number; y: number }) =>
+    Math.hypot(a.x - b.x, a.y - b.y) <= 16;
+  if (previous.type === 'drag' && next.type === 'drag')
+    return near(previous.path[0], next.path[0]) && near(previous.path.at(-1)!, next.path.at(-1)!);
+  if (previous.type === 'click' && next.type === 'click')
+    return previous.button === next.button && near(previous, next);
+  return JSON.stringify(previous) === JSON.stringify(next);
 }
 
 // 같은 위치에서 클릭으로 선택만 됐다면 더블 클릭 한 번까지 허용한다.

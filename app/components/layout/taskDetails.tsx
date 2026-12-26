@@ -109,6 +109,12 @@ export default function TaskDetails({ task, onClose }: TaskDetailsProps) {
           {executor && (
             <section className='space-y-2 wrap-anywhere'>
               <h3 className='font-semibold text-primary'>{executorLabels[executor]} 작업</h3>
+              {task.screenProgress && (
+                <p className='text-xs text-muted-foreground'>
+                  화면 판단 · {task.screenProgress.model}
+                  {task.screenProgress.inputs > 0 && ` · ${task.screenProgress.inputs}단계 입력`}
+                </p>
+              )}
               {task.windowStatus && <p className='text-primary'>{task.windowStatus}</p>}
               {task.status === 'queued' && <p>대기열에 있어요. 자리가 나면 순서대로 시작해요.</p>}
               {task.status === 'running' && <p>실행 중이에요.</p>}

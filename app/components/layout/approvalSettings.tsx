@@ -83,7 +83,9 @@ export default function ApprovalSettings() {
             화면 조작, 명령 실행, 파일 변경과 추가 권한 요청을 승인창 없이 허용해요. API 요금이
             발생할 수 있어요.
           </p>
-          <p className='border-t border-border pt-2.5'>앱을 종료하면 자동으로 꺼져요.</p>
+          <p className='border-t border-border pt-2.5'>
+            다음 승인 요청부터 적용되고 앱을 종료하면 꺼져요.
+          </p>
         </div>
         {error && (
           <p

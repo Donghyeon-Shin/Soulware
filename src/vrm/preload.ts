@@ -72,6 +72,8 @@ const vrmWindow = {
   scale: (
     action: 'current' | 'larger' | 'smaller' | 'reset',
   ): Promise<Electron.Size & { percent: number }> => ipcRenderer.invoke('vrm:scale', action),
+  finishScale: (width: number, height: number) =>
+    ipcRenderer.send('vrm:scale-finished', width, height),
 };
 
 contextBridge.exposeInMainWorld('vrmCursor', vrmCursor);

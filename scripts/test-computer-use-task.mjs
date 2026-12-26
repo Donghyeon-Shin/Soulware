@@ -2,10 +2,14 @@ import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
 import { setImmediate as flush } from 'node:timers/promises';
 import { taskLabel } from '../app/lib/status/taskLabels.ts';
+import { setAlwaysAllow } from '../src/approval/settings.ts';
 import { analyzeTask } from '../src/task/analyze.ts';
 import { createTaskManager } from '../src/task/index.ts';
 import { createAppLauncher } from '../src/task/appLauncher.ts';
+import { createAppLookup } from '../src/task/appLookup.ts';
+import { matchesAppName } from '../src/task/appName.ts';
 import { startOrchestrator } from '../src/task/orchestrator.ts';
+import { createScreenPlanner } from '../src/task/screenPlanner.ts';
 
 // 두 픽셀짜리 화면과 가상 입력으로 Main의 위임부터 재확인까지 검증한다.
 const png =
@@ -109,8 +113,14 @@ function setup(t, ...responses) {
     signal.addEventListener('abort', () => resolve('cancel'), { once: true });
     return promise;
   };
-  const screen = setupComputerUse({ responses: { create } }, capture, inputs, ask, () => false);
+  const planner = createScreenPlanner({ responses: { create } });
+  const screen = setupComputerUse(planner, capture, inputs, ask, () => false);
   const launch = t.mock.fn(async () => ({ status: 'failed' }));
+  const lookup = t.mock.fn(async () => ({
+    status: 'completed',
+    commandSucceeded: true,
+    text: JSON.stringify({ pid: null, executable: null }),
+  }));
   const approve = t.mock.fn(async () => 'decline');
   const prepareLaunch = createAppLauncher('test', launch, approve);
   function execute(task) {
@@ -118,6 +128,7 @@ function setup(t, ...responses) {
       computerUse: screen,
       prepareApp,
       prepareLaunch,
+      prepareLookup: createAppLookup('test', lookup),
       signal: session.signal,
       onUpdate: (report) => reports.push(report),
     }).report;
@@ -163,6 +174,7 @@ function setup(t, ...responses) {
     approvals,
     screen,
     launch,
+    lookup,
     approve,
   };
 }
@@ -184,6 +196,7 @@ function openWindow(t, state = {}) {
     find: t.mock.fn(() => ({ windows: [target], running: true })),
     inspect: t.mock.fn(() => ({ ...target })),
     foreground: () => target.root,
+    closeApp: t.mock.fn(async () => 'closed'),
     restore: t.mock.fn(() => {
       target.minimized = false;
       target.hidden = false;
@@ -534,6 +547,65 @@ winTest('준비용 앱 열기는 한 번 승인한 후 원래 목표를 새 화�
   assert.equal(reports.at(-1).result, '첫 줄 확인');
 });
 
+for (const running of [true, false]) {
+  winTest(
+    `원문과 대조한 앱 이름으로 ${running ? '기존 창을 확인' : 'Codex 실행 후 창을 확인'}하고 메시지 전송 승인을 기다린다`,
+    async (t) => {
+      if (running) openWindow(t);
+      const { manager, session, execute, approve, launch, approvals, inputs, reports } = running
+        ? setup(t, propose)
+        : launchScenario(t, propose);
+      if (!running) approve.mock.mockImplementationOnce(async () => 'accept');
+      const summary = '카카오톡에서 소울한테 안녕이라고 보내 줘';
+      const task = manager.create('message', summary);
+      const plan = {
+        intent: 'new',
+        executor: 'computerUse',
+        screenMode: 'actions',
+        summary,
+        targetApp: '카톡',
+        targetAppName: 'KakaoTalk',
+        windowAction: 'prepare',
+        windowMove: null,
+        webSearch: false,
+        workingDirectory: null,
+        targetTaskNumber: null,
+        answerTo: null,
+        question: null,
+        capabilityAnswer: null,
+      };
+      const client = { responses: { create: async () => answer(JSON.stringify(plan)) } };
+      const lookupApp = t.mock.fn(async () => ({ product: 'KakaoTalk', aliases: ['카카오톡'] }));
+      const source = await analyzeTask(
+        client,
+        manager,
+        task.id,
+        session.signal,
+        undefined,
+        lookupApp,
+      );
+      assert.deepEqual(lookupApp.mock.calls[0].arguments[0], ['카톡', 'KakaoTalk']);
+      assert.equal(source.analysis.targetApp, '카카오톡');
+      execute(source);
+      await t.waitFor(() => assert.equal(approvals.length, 1));
+      assert.deepEqual(windows.find.mock.calls[0].arguments[0], ['카카오톡', 'KakaoTalk']);
+      assert.equal(launch.mock.callCount(), running ? 0 : 1);
+      if (!running) {
+        const instruction = launch.mock.calls[0].arguments[1].instruction;
+        assert.match(instruction, /카카오톡.*KakaoTalk/);
+        assert.doesNotMatch(instruction, /소울|안녕/);
+        assert.match(reports.at(-1).windowStatus, /실행 후 전경 창 확인/);
+      }
+      assert.equal(inputs.prepare.mock.calls[0].arguments[4].goal, summary);
+      assert.equal(approvals[0].request.kind, 'computerUse');
+      approvals[0].resolve('decline');
+      await flush();
+      assert.equal(manager.get(task.id).status, 'cancelled');
+      assert.equal(inputs.runTaskInput.mock.callCount(), 0);
+    },
+  );
+}
+
 winTest('준비 승인 거절과 기존 창 조작에서는 새 실행이나 화면 전송이 없다', async (t) => {
   const { start, approve, launch, reports, capture } = launchScenario(t);
   start('navigate', { ...namedApp, windowAction: 'prepare' });
@@ -547,6 +619,211 @@ winTest('준비 승인 거절과 기존 창 조작에서는 새 실행이나 화
   assert.equal(launch.mock.callCount(), 1);
   assert.equal(approve.mock.callCount(), 1);
   assert.equal(capture.captureForTask.mock.callCount(), 0);
+});
+
+const game = {
+  targetApp: '슬더슬 투',
+  targetAppName: 'Slay the Spire 2',
+  summary: '지금 게임에서 카드를 골라 한 장 사용해 줘',
+};
+const gameProcess = { pid: 70, executable: 'SlayTheSpire2.exe' };
+const foundGame = {
+  status: 'completed',
+  commandSucceeded: true,
+  text: JSON.stringify(gameProcess),
+};
+
+const closeGame = {
+  targetApp: '슬더스',
+  targetAppName: 'Slay the Spire 2',
+  summary: '슬더스 종료해 줘',
+  windowAction: 'close',
+};
+
+winTest(
+  '세션 중 확인한 앱의 판본을 생략해도 창을 다시 검증하고 승인 후 정상 종료한다',
+  async (t) => {
+    const target = openWindow(t);
+    windows.find.mock.mockImplementation((names) => {
+      const running = matchesAppName('SlayTheSpire2', names);
+      return { windows: running ? [target] : [], running };
+    });
+    const { start, lookup, launch, create, capture, approvals, reports } = setup(t);
+    start('navigate', { ...game, windowAction: 'show' });
+    await flush();
+    target.pid = 98;
+    start('actions', closeGame);
+    await flush();
+    assert.deepEqual(approvals[0].request, {
+      kind: 'closeApp',
+      taskNumber: 2,
+      appName: 'Slay the Spire 2',
+    });
+    assert.equal(windows.closeApp.mock.callCount(), 0);
+    approvals[0].resolve('accept');
+    await t.waitFor(() => assert.equal(reports.at(-1).status, 'completed'));
+    assert.equal(windows.closeApp.mock.callCount(), 1);
+    assert.equal(windows.closeApp.mock.calls[0].arguments[0].pid, 98);
+    assert.match(reports.at(-1).result, /종료를 확인/);
+    assert.equal(lookup.mock.callCount() + launch.mock.callCount(), 0);
+    assert.equal(capture.captureForTask.mock.callCount() + create.mock.callCount(), 0);
+  },
+);
+
+winTest(
+  '새 세션의 판본 없는 이름은 Codex 조회에만 정식명을 힌트로 주고 종료 거절을 지킨다',
+  async (t) => {
+    const target = openWindow(t);
+    windows.find.mock.mockImplementationOnce(() => ({ running: false, windows: [] }));
+    const { start, lookup, launch, approvals, reports } = setup(t);
+    lookup.mock.mockImplementationOnce(async () => foundGame);
+    start('actions', closeGame);
+    await flush();
+    assert.deepEqual(windows.find.mock.calls[0].arguments[0], ['슬더스']);
+    assert.match(lookup.mock.calls[0].arguments[1].instruction, /Slay the Spire 2/);
+    assert.equal(windows.find.mock.calls[1].arguments[0].pid, target.pid);
+    approvals[0].resolve('decline');
+    await flush();
+    assert.equal(reports.at(-1).status, 'cancelled');
+    assert.equal(windows.closeApp.mock.callCount() + launch.mock.callCount(), 0);
+  },
+);
+
+winTest(
+  '항상 허용이어도 종료 요청은 한 번만 보내고 프로세스가 남거나 창이 바뀌면 성공으로 알리지 않는다',
+  async (t) => {
+    setAlwaysAllow(true);
+    t.after(() => setAlwaysAllow(false));
+    openWindow(t);
+    const { start, approvals, reports, capture } = setup(t);
+    for (const [status, message] of [
+      ['pending', /저장/],
+      ['changed', /바뀌어/],
+      ['unknown', /확인하지 못/],
+    ]) {
+      windows.closeApp.mock.mockImplementationOnce(async () => status);
+      start('actions', { ...namedApp, windowAction: 'close' });
+      await flush();
+      assert.equal(reports.at(-1).status, 'failed');
+      assert.match(reports.at(-1).error, message);
+    }
+    assert.equal(approvals.length + capture.captureForTask.mock.callCount(), 0);
+    assert.equal(windows.closeApp.mock.callCount(), 3);
+  },
+);
+
+winTest('여러 판본을 사용한 뒤 버전을 생략하면 종료 전 되묻는다', async (t) => {
+  openWindow(t);
+  const { start, lookup, reports } = setup(t);
+  for (const version of [2, 3]) {
+    start('navigate', {
+      targetApp: '슬더스 ' + version,
+      targetAppName: 'Slay the Spire ' + version,
+      windowAction: 'show',
+    });
+    await flush();
+  }
+  const result = start('actions', closeGame);
+  assert.equal(result.status, 'clarifying');
+  assert.match(result.question, /버전/);
+  assert.equal(reports.at(-1).status, 'completed');
+  assert.equal(lookup.mock.callCount() + windows.closeApp.mock.callCount(), 0);
+});
+
+winTest('말로 한 판본이 맞으면 Codex를 거치지 않고 실행 파일명으로 바로 찾는다', async (t) => {
+  const target = openWindow(t);
+  windows.find.mock.mockImplementation((names) => {
+    const running = matchesAppName('SlayTheSpire2', names);
+    return { windows: running ? [target] : [], running };
+  });
+  const { start, lookup, launch, create, approvals } = setup(t, propose);
+  start('actions', game);
+  await flush();
+  assert.equal(lookup.mock.callCount() + launch.mock.callCount(), 0);
+  assert.equal(create.mock.callCount(), 1);
+  approvals[0].resolve('decline');
+  await flush();
+});
+
+winTest(
+  '재시도에서 이름이 안 맞으면 Codex로 찾은 프로세스를 검증하고 같은 위임에서 조작한다',
+  async (t) => {
+    const target = openWindow(t);
+    windows.find.mock.mockImplementation((query) => {
+      const running = query.pid === target.pid && query.executable === gameProcess.executable;
+      return { windows: running ? [target] : [], running };
+    });
+    const { start, lookup, launch, reports, create, capture, inputs, approvals } = setup(
+      t,
+      propose,
+      review('completed', '카드를 한 장 사용했어.'),
+    );
+    const first = start('actions', { ...game, targetAppName: '슬레이 더 스파이어 2' });
+    await flush();
+    assert.match(reports.at(-1).error, /Codex.*찾지 못/);
+    assert.equal(capture.captureForTask.mock.callCount(), 0);
+    lookup.mock.mockImplementationOnce(async () => foundGame);
+    const retry = start('actions', { intent: 'retry', targetTaskNumber: first.number });
+    await flush();
+    assert.equal(lookup.mock.callCount(), 2);
+    const request = lookup.mock.calls[1].arguments[1];
+    assert.match(request.instruction, /슬더슬 투/);
+    assert.doesNotMatch(request.instruction, /카드를/);
+    assert.deepEqual(request.outputSchema.required, ['pid', 'executable']);
+    assert.deepEqual(windows.find.mock.calls.at(-1).arguments[0], gameProcess);
+    assert.equal(launch.mock.callCount(), 0);
+    assert.equal(capture.captureForTask.mock.callCount(), 1);
+    assert.equal(create.mock.calls[0].arguments[0].input[0].content[0].text, game.summary);
+    assert.equal(inputs.prepare.mock.calls[0].arguments[5].root, target.root);
+    assert.equal(inputs.runTaskInput.mock.callCount(), 0);
+    approvals[0].resolve({ kind: 'pointer' });
+    await flush();
+    assert.equal(inputs.runTaskInput.mock.callCount(), 1);
+    assert.equal(reports.at(-1).id, retry.id);
+    assert.equal(reports.at(-1).status, 'completed');
+    assert.match(reports.at(-1).windowStatus, /Codex.*전경 창/);
+    assert.equal(reports.at(-1).screenProgress.inputs, 1);
+    assert.doesNotMatch(JSON.stringify(reports), /"pid"|SlayTheSpire2.exe/);
+  },
+);
+
+winTest('Codex가 찾았더라도 프로세스나 모니터가 다르면 화면을 보내지 않는다', async (t) => {
+  const target = openWindow(t, { onDisplay: false });
+  windows.find.mock.mockImplementation((query) => ({
+    windows: query.pid === target.pid ? [target] : [],
+    running: query.pid === target.pid,
+  }));
+  const { start, lookup, capture, reports, create } = setup(t);
+  lookup.mock.mockImplementationOnce(async () => ({
+    ...foundGame,
+    text: JSON.stringify({ ...gameProcess, pid: 71 }),
+  }));
+  start('actions', game);
+  await flush();
+  assert.match(reports.at(-1).error, /Windows/);
+  lookup.mock.mockImplementationOnce(async () => foundGame);
+  start('actions', game);
+  await flush();
+  assert.match(reports.at(-1).question, /모니터/);
+  assert.equal(capture.captureForTask.mock.callCount() + create.mock.callCount(), 0);
+});
+
+winTest('Codex로 이름을 찾는 중 Esc를 누르면 늦게 찾은 앱도 활성화하지 않는다', async (t) => {
+  openWindow(t, { foreground: false });
+  windows.find.mock.mockImplementationOnce(() => ({ windows: [], running: false }));
+  const { start, lookup, reports, capture } = setup(t);
+  const pending = Promise.withResolvers();
+  lookup.mock.mockImplementationOnce(() => pending.promise);
+  start('actions', game);
+  await flush();
+  assert.match(reports.at(-1).windowStatus, /Codex.*앱 조회/);
+  escape();
+  pending.resolve(foundGame);
+  await flush();
+  assert.equal(lookup.mock.calls[0].arguments[2].aborted, true);
+  assert.equal(reports.at(-1).status, 'cancelled');
+  assert.equal(windows.find.mock.callCount(), 1);
+  assert.equal(windows.activate.mock.callCount() + capture.captureForTask.mock.callCount(), 0);
 });
 
 winTest('앱이 이미 실행 중이면 Codex 호출 없이 기존 창만 확인한다', async (t) => {
@@ -590,6 +867,7 @@ winTest('가려진 앱을 활성화하고 원래 모니터의 새 캡처로 같�
   assert.deepEqual(
     reports.map((r) => [r.id, r.status]),
     [
+      [task.id, 'running'],
       [task.id, 'running'],
       [task.id, 'completed'],
     ],
@@ -852,7 +1130,7 @@ test('실패 후 재시도는 이전 관찰을 참고하지만 좌표·키 입�
   assert.doesNotMatch(input, /이전 입력 본문|windowIndex|\\"x\\":/);
   assert.equal(input.match(/image\/png/g).length, 1);
   assert.equal(approvals.length, 2);
-  assert.match(approvals[1].request.reason, /1\/5단계/);
+  assert.match(approvals[1].request.reason, /1단계/);
   assert.equal(inputs.runTaskInput.mock.callCount(), 2);
   approvals[1].resolve({ kind: 'pointer' });
   await flush();
@@ -872,6 +1150,75 @@ test('화면 질문은 승인이나 입력 없이 한 번 분석해 텍스트만
   assert.equal(inputs.prepare.mock.callCount() + approvals.length, 0);
   assert.equal(reports[0].liveResult.content, '작업 결과\n문서 편집기야.');
   assert.doesNotMatch(JSON.stringify(reports), /rgba|base64|frame/);
+});
+
+test('Astra가 추천과 후속 조작, 실행 결과를 화면마다 한 번씩 판단하고 다른 작업과 구분한다', async (t) => {
+  const recommendation = '반격 피해를 피하려면 방어부터 써.';
+  const { start, manager, create, inputs, approvals } = setup(
+    t,
+    answer(recommendation),
+    propose,
+    review('completed', '상대 턴으로 넘어갔어.'),
+    review('completed', '자료 목록이 보여.'),
+  );
+  const first = start('describe', { summary: '어떤 카드를 먼저 쓰면 좋을까?' });
+  await flush();
+  assert.equal(manager.get(first.id).result, recommendation);
+  assert.equal(inputs.prepare.mock.callCount() + approvals.length, 0);
+
+  const goal = '앞서 추천한 순서로 이번 턴을 마무리해 줘';
+  const next = start('actions', {
+    intent: 'followUp',
+    targetTaskNumber: first.number,
+    summary: goal,
+  });
+  await flush();
+  assert.equal(manager.get(next.id).status, 'awaitingApproval');
+  assert.equal(inputs.runTaskInput.mock.callCount(), 0);
+  approvals[0].resolve({ kind: 'pointer' });
+  await flush();
+  assert.equal(manager.get(next.id).status, 'completed');
+  assert.equal(manager.get(next.id).result, '상대 턴으로 넘어갔어.');
+  assert.equal(inputs.runTaskInput.mock.callCount(), 1);
+
+  start('navigate', { summary: '자료 목록 열어 줘' });
+  await flush();
+  const requests = create.mock.calls.map((call) => call.arguments[0]);
+  assert.equal(requests.length, 4);
+  for (const body of requests) {
+    assert.equal(body.model, 'gpt-6.3-astra');
+    assert.equal(body.reasoning.effort, 'high');
+    assert.equal(JSON.stringify(body.input).match(/image\/png/g)?.length, 1);
+    assert.ok(!body.instructions.includes(recommendation));
+  }
+  assert.equal(requests[0].tools, undefined);
+  assert.equal(requests[3].tools, undefined);
+  for (const body of [requests[1], requests[2]]) {
+    const input = JSON.stringify(body.input);
+    assert.ok(input.includes(recommendation));
+    assert.ok(input.includes(goal));
+  }
+  assert.match(JSON.stringify(requests[2].input), /click/);
+  assert.doesNotMatch(JSON.stringify(requests[3].input), /반격 피해|이번 턴|상대 턴/);
+});
+
+test('후속 화면 판단에 개인 경로나 API 키를 포함한 이전 답변을 넘기지 않는다', async (t) => {
+  for (const privateText of [String.raw`C:\Users\Example\secret.txt`, 'sk-' + 'a'.repeat(32)]) {
+    const { start, create } = setup(
+      t,
+      answer('비공개 결과 예시 ' + privateText),
+      answer('새 화면'),
+    );
+    const first = start('describe');
+    await flush();
+    start('describe', { intent: 'followUp', targetTaskNumber: first.number });
+    await flush();
+    assert.equal(create.mock.callCount(), 2);
+    assert.doesNotMatch(
+      JSON.stringify(create.mock.calls[1].arguments[0]),
+      /비공개 결과 예시|secret\.txt|sk-a{32}/,
+    );
+  }
 });
 
 test('카카오톡 목록에서 선택 후 방 열기는 더블 클릭 한 번으로 이어가고 새 화면에서 완료를 확인한다', async (t) => {
@@ -895,9 +1242,15 @@ test('카카오톡 목록에서 선택 후 방 열기는 더블 클릭 한 번�
   assert.match(JSON.stringify(last.input), /click.*double_click/);
   assert.equal(JSON.stringify(last.input).match(/image\/png/g).length, 1);
   assert.deepEqual(
-    reports.map((r) => r.status),
-    ['completed'],
+    reports.map((r) => [r.status, r.screenProgress.inputs]),
+    [
+      ['running', 1],
+      ['running', 2],
+      ['completed', 2],
+    ],
   );
+  assert.match(taskLabel(reports[1]), /2단계 입력 후 화면 확인 중/);
+  assert.equal(reports.at(-1).screenProgress.model, 'gpt-6.3-astra');
   assert.equal(escape, undefined);
 });
 
@@ -928,6 +1281,80 @@ test('잘못된 탐색 결과나 안전 확인 요청이 오면 좌표를 실행
     assert.equal(inputs.prepare.mock.callCount(), 0);
     assert.equal(reports.at(-1).status, 'failed');
   }
+});
+
+test('입력 후 판단 형식만 틀리면 같은 화면으로 한 번 다시 판단하고 직전 입력은 반복하지 않는다', async (t) => {
+  const { start, inputs, capture, create, reports } = setup(
+    t,
+    navigate('tab'),
+    answer('형식 오류 원문'),
+    review('completed', '목표 탭이 열렸어.'),
+  );
+  start('navigate');
+  await flush();
+  assert.equal(inputs.runTaskInput.mock.callCount(), 1);
+  assert.equal(capture.captureForTask.mock.callCount(), 1);
+  assert.equal(create.mock.callCount(), 3);
+  const [, first, repair] = create.mock.calls.map((call) => call.arguments[0]);
+  assert.deepEqual(repair.input.slice(0, -1), first.input);
+  assert.doesNotMatch(JSON.stringify(repair.input), /형식 오류 원문/);
+  assert.equal(reports.at(-1).status, 'completed');
+  assert.equal(reports.at(-1).screenProgress.inputs, 1);
+});
+
+test('재판단 실패와 안전 확인, 거절, 좌표 오류는 입력하지 않고 실패한 단계를 알려 준다', async (t) => {
+  for (const [responses, reason] of [
+    [[answer(''), answer('형식 오류 원문')], /JSON/],
+    [[navigate('tab', '잘못된 좌표', { x: 4 })], /화면 범위/],
+    [
+      [
+        {
+          ...propose,
+          output: [{ ...propose.output[0], pending_safety_checks: [{ id: 'check' }] }],
+        },
+      ],
+      /안전 확인/,
+    ],
+    [
+      [
+        {
+          status: 'completed',
+          output: [{ type: 'message', content: [{ type: 'refusal', refusal: '거절 원문' }] }],
+        },
+      ],
+      /거절/,
+    ],
+    [[{ status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } }], /길이 제한/],
+  ]) {
+    const { start, inputs, create, reports, approvals } = setup(t, ...responses);
+    start('actions');
+    await flush();
+    assert.equal(create.mock.callCount(), responses.length);
+    assert.equal(inputs.runTaskInput.mock.callCount() + approvals.length, 0);
+    const final = reports.at(-1);
+    assert.equal(final.status, 'failed');
+    assert.match(final.error, /Astra 화면 판단.*첫 입력 전/);
+    assert.match(final.error, reason);
+    assert.doesNotMatch(JSON.stringify(final), /오류 원문|거절 원문/);
+  }
+});
+
+test('긴 탐색에서도 처음 확인한 사실과 최근 입력만 보존하고 최종 단계 수를 기록한다', async (t) => {
+  const { start, create, reports } = setup(
+    t,
+    navigate('tab', '새 메시지 확인', { matched: true, fact: '읽기 전 2건' }),
+    ...Array.from({ length: 15 }, (_, i) =>
+      navigate('scroll', '다음 항목', { fact: `목록 ${i + 1}번째 화면` }),
+    ),
+    review('completed', '두 건의 내용을 확인했어.', true),
+  );
+  start('navigate');
+  await flush();
+  const input = JSON.stringify(create.mock.calls.at(-1).arguments[0].input);
+  assert.match(input, /읽기 전 2건.*목록 15번째 화면/);
+  assert.doesNotMatch(input, /목록 1번째 화면/);
+  assert.equal(reports.at(-1).status, 'completed');
+  assert.equal(reports.at(-1).screenProgress.inputs, 16);
 });
 
 test('이미 대화가 열려 있으면 조작하지 않고 완료한다', async (t) => {
@@ -1047,6 +1474,190 @@ winTest(
   },
 );
 
+for (const automatic of [false, true]) {
+  test(`카드와 대상 클릭을 한 번에 실행하고 결과 화면만 확인한다 · ${automatic ? '항상 허용' : '직접 승인'}`, async (t) => {
+    setAlwaysAllow(automatic);
+    t.after(() => setAlwaysAllow(false));
+    const actions = [click, { ...click, x: 1 }];
+    const call = { ...propose.output[0], actions };
+    const { start, inputs, create, approvals, reports } = setup(
+      t,
+      { ...propose, output: [call] },
+      review('completed', '카드가 사용됐어.'),
+    );
+    inputs.prepare.mock.mockImplementationOnce(async () => ({ id: 1, title: '게임', batch: true }));
+    inputs.takeReview.mock.mockImplementationOnce(() => ({
+      ...inputs.prepare.mock.calls[0].arguments[4],
+      sent: actions,
+      message: '동작 2개를 보냈어요.',
+    }));
+    start('actions', { summary: '카드 한 장을 적에게 사용해 줘' });
+    await flush();
+    assert.equal(approvals.length, automatic ? 0 : 1);
+    if (!automatic) {
+      assert.equal(inputs.runTaskInput.mock.callCount(), 0);
+      assert.deepEqual(approvals[0].request.actions, actions);
+      approvals[0].resolve({ kind: 'batch' });
+      await flush();
+    }
+    assert.equal(inputs.runTaskInput.mock.callCount(), 1);
+    assert.equal(inputs.runTaskInput.mock.calls[0].arguments[1], 'batch');
+    assert.equal(inputs.runTaskInput.mock.calls[0].arguments[4], automatic);
+    assert.equal(inputs.takeReview.mock.callCount(), 1);
+    assert.equal(create.mock.callCount(), 2);
+    const { input } = create.mock.calls[1].arguments[0];
+    assert.deepEqual(input.at(-2), call);
+    assert.equal(input.at(-1).type, 'computer_call_output');
+    assert.equal(input.at(-1).call_id, call.call_id);
+    assert.equal(JSON.stringify(input).match(/image\/png/g).length, 1);
+    assert.equal(reports.at(-1).screenProgress.inputs, 2);
+    assert.equal(reports.at(-1).status, 'completed');
+  });
+}
+
+test('새 창을 여는 단축키 뒤의 이전 화면 좌표는 실행 이력과 다음 판단에 남기지 않는다', async (t) => {
+  const shortcut = { type: 'keypress', keys: ['CTRL', 'N'] };
+  const { start, inputs, create, approvals, reports } = setup(
+    t,
+    { ...propose, output: [{ ...propose.output[0], actions: [shortcut, click] }] },
+    review('completed', '새 창이 열렸어.'),
+  );
+  inputs.prepare.mock.mockImplementationOnce(async () => ({
+    id: 1,
+    windows: ['브라우저'],
+    keyboard: 'Ctrl + N',
+    defaultWindowIndex: 0,
+  }));
+  start('actions', { summary: '브라우저 새 창 열어 줘' });
+  await flush();
+  assert.deepEqual(inputs.prepare.mock.calls[0].arguments[2], [shortcut]);
+  assert.deepEqual(approvals[0].request.actions, [shortcut]);
+  approvals[0].resolve({ kind: 'keyboard', windowIndex: 0 });
+  await flush();
+  assert.equal(reports.at(-1).screenProgress.inputs, 1);
+  const input = JSON.stringify(create.mock.calls[1].arguments[0].input);
+  assert.match(input, /keypress/);
+  assert.doesNotMatch(input, /computer_call_output|click/);
+});
+
+test('묶음 도중 창을 잃으면 보낸 동작만 남기고 다음 화면 판단과 재입력을 중단한다', async (t) => {
+  setAlwaysAllow(true);
+  t.after(() => setAlwaysAllow(false));
+  const actions = [
+    click,
+    { type: 'type', text: '검색할 본문' },
+    { type: 'keypress', keys: ['ENTER'] },
+  ];
+  const { start, inputs, create, manager, reports } = setup(t, {
+    ...propose,
+    output: [{ ...propose.output[0], actions }],
+  });
+  inputs.prepare.mock.mockImplementationOnce(async () => ({
+    id: 1,
+    title: '검색',
+    batch: true,
+    keyboard: '텍스트 입력',
+  }));
+  inputs.runTaskInput.mock.mockImplementationOnce(async () => ({
+    message: '동작 3개 중 2개를 보낸 뒤 멈췄어요.',
+    sentTypes: [{ type: 'click' }, { type: 'type' }],
+  }));
+  const task = start('actions');
+  await flush();
+  assert.equal(reports.at(-1).status, 'failed');
+  assert.equal(reports.at(-1).screenProgress.inputs, 2);
+  assert.equal(create.mock.callCount(), 1);
+  assert.equal(inputs.runTaskInput.mock.callCount(), 1);
+  const steps = manager.get(task.id).screenSteps;
+  assert.deepEqual(steps[0].sent, [{ type: 'click' }, { type: 'type' }]);
+  assert.doesNotMatch(JSON.stringify(steps), /검색할 본문|keypress|"x":/);
+});
+
+test('항상 허용이면 클릭·키보드를 바로 실행하고 끄면 다음 단계부터 다시 확인한다', async (t) => {
+  setAlwaysAllow(true);
+  t.after(() => setAlwaysAllow(false));
+  const key = { type: 'keypress', keys: ['SPACE'] };
+  const suggest = (...actions) => ({ ...propose, output: [{ ...propose.output[0], actions }] });
+  const { start, inputs, approvals, reports } = setup(
+    t,
+    suggest(click, key),
+    suggest(key),
+    navigate('confirm_click'),
+  );
+  inputs.prepare.mock.mockImplementation(async (id) => {
+    if (id === 1) return { id, title: '게임', keyboard: 'Space' };
+    if (id === 2)
+      return { id, windows: ['목록', '게임'], defaultWindowIndex: 1, keyboard: 'Space' };
+    return { id, title: '다른 화면' };
+  });
+  inputs.runTaskInput.mock.mockImplementation(async (id) => {
+    if (id === 2) setAlwaysAllow(false);
+    return { message: '입력 전송', frame: frame(id + 1) };
+  });
+  start('actions', { summary: '지금 보이는 게임을 한 턴 플레이해 줘' });
+  await flush();
+  assert.deepEqual(
+    inputs.runTaskInput.mock.calls.map(({ arguments: args }) => [args[1], args[2], args[4]]),
+    [
+      ['keyboard', undefined, true],
+      ['keyboard', 1, true],
+    ],
+  );
+  assert.equal(approvals.length, 1);
+  assert.match(approvals[0].request.reason, /3단계/);
+  assert.equal(reports.at(-1).status, 'awaitingApproval');
+  approvals[0].resolve('decline');
+  await flush();
+  assert.equal(reports.at(-1).status, 'cancelled');
+});
+
+test('항상 허용 중에도 여섯 번째 입력 후 새 화면에서 목표 달성을 확인한다', async (t) => {
+  setAlwaysAllow(true);
+  t.after(() => setAlwaysAllow(false));
+  const { start, approvals, inputs, reports } = setup(
+    t,
+    ...Array.from({ length: 6 }, (_, index) =>
+      navigate('confirm_click', '다음 카드 선택', { fact: `남은 카드 ${6 - index}장` }),
+    ),
+    review('completed', '이번 턴이 끝났어.'),
+  );
+  inputs.prepare.mock.mockImplementation(async (id) => ({ id, title: '게임 ' + id }));
+  inputs.runTaskInput.mock.mockImplementation(async (id) => ({
+    message: '클릭',
+    frame: frame(id + 1),
+  }));
+  start('actions');
+  await flush();
+  assert.equal(approvals.length, 0);
+  assert.equal(inputs.runTaskInput.mock.callCount(), 6);
+  assert.equal(inputs.takeReview.mock.callCount(), 6);
+  assert.equal(reports.at(-1).status, 'completed');
+  assert.equal(reports.at(-1).result, '이번 턴이 끝났어.');
+});
+
+test('항상 허용 중에도 대상 창이 불확실하거나 Esc를 등록할 수 없으면 직접 확인한다', async (t) => {
+  setAlwaysAllow(true);
+  t.after(() => setAlwaysAllow(false));
+  for (const issue of ['창 선택', '창 불일치', 'Esc']) {
+    const { start, approvals, inputs } = setup(t, navigate('open_row'));
+    if (issue === '창 선택') {
+      inputs.prepare.mock.mockImplementationOnce(async () => ({
+        id: 1,
+        windows: ['A', 'B'],
+        keyboard: 'Space',
+      }));
+    } else if (issue === '창 불일치') {
+      inputs.prepare.mock.mockImplementationOnce(async () => ({ id: 1, title: '다른 창' }));
+    } else t.mock.method(hotkey, 'register', () => false);
+    start('navigate');
+    await flush();
+    assert.equal(inputs.runTaskInput.mock.callCount(), 0);
+    assert.match(approvals[0].request.reason, issue === 'Esc' ? /Esc/ : /대상 창/);
+    approvals[0].resolve('cancel');
+    await flush();
+  }
+});
+
 test('키 입력 승인 후 같은 작업의 탐색은 자동으로 이어가고 제출은 다시 묻는다', async (t) => {
   const keyboard = { type: 'keypress', keys: ['CTRL', 'F'] };
   const { start, inputs, approvals, reports, create } = setup(
@@ -1064,7 +1675,7 @@ test('키 입력 승인 후 같은 작업의 탐색은 자동으로 이어가고
   start('actions', { summary: '목록 안에서 찾기 단축키를 누르고 아래로 이동해 제출해 줘' });
   await flush();
   assert.equal(approvals[0].request.input.defaultWindowIndex, 1);
-  assert.match(approvals[0].request.reason, /1\/5단계.*키보드/);
+  assert.match(approvals[0].request.reason, /1단계.*키보드/);
   approvals[0].resolve({ kind: 'keyboard', windowIndex: 1 });
   await flush();
   assert.deepEqual(
@@ -1075,7 +1686,7 @@ test('키 입력 승인 후 같은 작업의 탐색은 자동으로 이어가고
     ],
   );
   assert.equal(approvals.length, 2);
-  assert.match(approvals[1].request.reason, /3\/5단계/);
+  assert.match(approvals[1].request.reason, /3단계/);
   assert.equal(create.mock.calls[1].arguments[0].text.format.name, 'screen_navigation');
   assert.match(JSON.stringify(create.mock.calls[2].arguments[0].input), /CTRL.*scroll/);
   approvals[1].resolve('decline');
@@ -1083,27 +1694,70 @@ test('키 입력 승인 후 같은 작업의 탐색은 자동으로 이어가고
   assert.equal(reports.at(-1).status, 'cancelled');
 });
 
-test('일반 조작으로 분류된 작업도 읽기 전용 이동은 5단계에서 중단한다', async (t) => {
-  const { start, approvals, inputs, reports, create } = setup(
-    t,
-    ...Array(6).fill(navigate('scroll')),
+const scrollPages = () =>
+  Array.from({ length: 7 }, (_, index) =>
+    navigate('scroll', '다음 페이지 확인', { fact: `${index + 1}페이지가 보임` }),
   );
-  start('actions', { summary: '새 항목을 확인해 줘' });
-  await flush();
-  assert.equal(approvals.length, 0);
-  assert.equal(inputs.runTaskInput.mock.callCount(), 5);
-  assert.equal(create.mock.callCount(), 6);
-  assert.match(reports.at(-1).error, /5단계/);
-});
 
-test('자동 탐색 5회 후 화면은 확인하되 여섯 번째 입력은 보내지 않는다', async (t) => {
-  const { start, create, inputs, reports } = setup(t, ...Array(6).fill(navigate('scroll')));
+for (const mode of ['actions', 'navigate']) {
+  test(`${mode} 작업은 화면이 계속 바뀌면 일곱 번 스크롤한 다음 결과를 확인한다`, async (t) => {
+    const { start, approvals, inputs, reports, create } = setup(
+      t,
+      ...scrollPages(),
+      review('completed', '마지막 페이지에서 새 항목을 찾았어.'),
+    );
+    start(mode, { summary: '새 항목을 확인해 줘' });
+    await flush();
+    assert.equal(approvals.length, 0);
+    assert.equal(inputs.runTaskInput.mock.callCount(), 7);
+    assert.equal(create.mock.callCount(), 8);
+    assert.equal(reports.at(-1).status, 'completed');
+    assert.match(reports.at(-1).result, /마지막 페이지/);
+  });
+}
+
+test('같은 화면에서 같은 스크롤이 반복되면 진행을 멈춘다', async (t) => {
+  const { start, inputs, reports } = setup(t, ...Array(5).fill(navigate('scroll')));
   start('navigate');
   await flush();
-  assert.equal(inputs.runTaskInput.mock.callCount(), 5);
-  assert.equal(inputs.prepare.mock.callCount(), 5);
-  assert.equal(create.mock.callCount(), 6);
-  assert.match(reports.at(-1).error, /5단계/);
+  assert.equal(inputs.runTaskInput.mock.callCount(), 3);
+  assert.equal(reports.at(-1).status, 'failed');
+  assert.match(reports.at(-1).error, /스크롤|반복/);
+});
+
+test('중간 경로만 바꿔 같은 곳을 계속 드래그하면 네 번째 입력 전에 멈춘다', async (t) => {
+  setAlwaysAllow(true);
+  t.after(() => setAlwaysAllow(false));
+  const gestures = Array.from({ length: 4 }, (_, i) => ({
+    ...propose,
+    output: [
+      {
+        ...propose.output[0],
+        actions: [
+          { type: 'drag', path: [drag.path[0], ...Array(i).fill(drag.path[0]), drag.path[1]] },
+        ],
+      },
+    ],
+  }));
+  const { start, inputs, reports, create } = setup(t, ...gestures);
+  start('actions', { summary: '카드 한 장 사용해 줘' });
+  await flush();
+  assert.match(create.mock.calls[0].arguments[0].instructions, /하나의 drag.path/);
+  assert.equal(inputs.runTaskInput.mock.callCount(), 3);
+  assert.match(reports.at(-1).error, /반복/);
+});
+
+test('여러 번 조작한 뒤에도 Esc를 누르면 늦게 도착한 동작을 실행하지 않는다', async (t) => {
+  const late = Promise.withResolvers();
+  const { start, inputs, reports } = setup(t, ...scrollPages(), late.promise);
+  start('navigate');
+  await flush();
+  assert.equal(inputs.runTaskInput.mock.callCount(), 7);
+  escape();
+  late.resolve(navigate('tab'));
+  await flush();
+  assert.equal(inputs.runTaskInput.mock.callCount(), 7);
+  assert.equal(reports.at(-1).status, 'cancelled');
 });
 
 test('추가 확인이 필요한 클릭, 위험한 문구, 창을 확인할 수 없는 행은 자동 실행하지 않는다', async (t) => {
@@ -1181,13 +1835,12 @@ test('Esc 및 연결 종료 뒤 도착한 분석 결과는 실행하지 않는�
 
 test('수동 승인 요청은 실제로 보낼 동작만 보여 주고, 정정하면 이전 승인과 결과를 폐기한다', async (t) => {
   const text = { type: 'type', text: '테스트' };
+  const actions = [click, text, { type: 'keypress', keys: ['ENTER'] }];
   const { start, inputs, approvals, manager, reports } = setup(
     t,
     {
       ...propose,
-      output: [
-        { ...propose.output[0], actions: [click, text, { type: 'keypress', keys: ['ENTER'] }] },
-      ],
+      output: [{ ...propose.output[0], actions }],
     },
     answer('설명이야.'),
   );
@@ -1195,12 +1848,13 @@ test('수동 승인 요청은 실제로 보낼 동작만 보여 주고, 정정�
     id: 1,
     title: '테스트 창',
     keyboard: '텍스트 입력',
+    batch: true,
   }));
-  const old = start();
+  const old = start('actions', { summary: '테스트 검색해 줘' });
   await flush();
-  assert.deepEqual(approvals[0].request.actions, [click, text]);
+  assert.deepEqual(approvals[0].request.actions, actions);
   const current = start('describe', { intent: 'correct', targetTaskNumber: old.number });
-  approvals[0].resolve({ kind: 'keyboard' });
+  approvals[0].resolve({ kind: 'batch' });
   await flush();
   assert.equal(approvals[0].signal.aborted, true);
   assert.equal(manager.get(old.id).status, 'cancelled');
