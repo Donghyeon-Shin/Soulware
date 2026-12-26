@@ -18,6 +18,7 @@ const correction = {
   intent: 'correct',
   executor: 'llm',
   webSearch: false,
+  screenMode: null,
   workingDirectory: null,
   answerTo: null,
   targetTaskNumber: 1,
@@ -26,7 +27,7 @@ const correction = {
 };
 const response = (analysis) => ({
   status: 'completed',
-  output_text: JSON.stringify({ webSearch: false, ...analysis }),
+  output_text: JSON.stringify({ webSearch: false, screenMode: null, ...analysis }),
 });
 
 test('한 번의 분석으로 도구를 선택하고 정정이 들어오면 바뀐 요청을 기준으로 다시 고른다', async () => {
@@ -46,6 +47,7 @@ test('한 번의 분석으로 도구를 선택하고 정정이 들어오면 바�
       targetTaskNumber: index || null,
       executor,
       webSearch: executor === 'llm',
+      screenMode: executor === 'computerUse' ? 'describe' : null,
       workingDirectory: index === 0 ? 'downloads' : null,
       summary: request,
       question: null,
@@ -56,6 +58,13 @@ test('한 번의 분석으로 도구를 선택하고 정정이 들어오면 바�
       assert.ok(schema.required.includes('executor'));
       assert.ok(schema.required.includes('workingDirectory'));
       assert.ok(schema.required.includes('webSearch'));
+      assert.ok(schema.required.includes('screenMode'));
+      assert.deepEqual(schema.properties.screenMode.enum, [
+        'describe',
+        'navigate',
+        'actions',
+        null,
+      ]);
       assert.deepEqual(schema.properties.executor.enum, ['codex', 'computerUse', 'llm', null]);
       const previous = JSON.parse(body.input).tasks.at(-1);
       if (index) assert.equal(previous.analysis.executor, samples[index - 1][1]);
@@ -65,12 +74,41 @@ test('한 번의 분석으로 도구를 선택하고 정정이 들어오면 바�
     assert.equal(result.status, 'analyzed');
     assert.equal(result.analysis.executor, executor);
     assert.equal(result.analysis.webSearch, executor === 'llm');
+    assert.equal(result.analysis.screenMode, analysis.screenMode);
     assert.equal(result.executor, undefined);
     assert.equal(result.instruction, undefined);
     assert.equal(taskLabel({ ...result, selectedExecutor: result.analysis.executor }), label);
     if (index) assert.equal(manager.list()[index - 1].status, 'cancelled');
   }
   assert.equal(calls, samples.length);
+});
+
+test('화면 안내, 읽기 전용 탐색과 승인 조작을 구분하고 지원 여부 질문은 실행하지 않는다', async () => {
+  const manager = createTaskManager();
+  const signal = new AbortController().signal;
+  for (const [request, screenMode] of [
+    ['검색 버튼은 어디에 있어?', 'describe'],
+    ['카톡에서 민지 대화방 열어 줘', 'navigate'],
+    ['민지 대화방 열고 안녕이라고 보내 줘', 'actions'],
+    ['검색 버튼 눌러 줘', 'actions'],
+    ['화면 클릭도 지원해?', null],
+  ]) {
+    const task = manager.create(request, request);
+    const create = () =>
+      response({
+        ...correction,
+        intent: screenMode ? 'new' : 'capability',
+        executor: screenMode ? 'computerUse' : null,
+        targetTaskNumber: null,
+        summary: request,
+        screenMode,
+      });
+    const result = await analyzeTask({ responses: { create } }, manager, task.id, signal);
+    assert.equal(result.status, 'analyzed');
+    assert.equal(result.analysis.screenMode, screenMode);
+    assert.equal(result.executor, undefined);
+    if (!screenMode) assert.equal(manager.startExecution(task.id, signal), undefined);
+  }
 });
 
 test('도구가 누락되거나 의도와 맞지 않는 분석은 기존 작업을 바꾸지 않는다', async () => {
@@ -82,6 +120,11 @@ test('도구가 누락되거나 의도와 맞지 않는 분석은 기존 작업�
     { ...correction, webSearch: 'true' },
     { ...correction, webSearch: undefined },
     { ...correction, webSearch: true, executor: 'codex' },
+    { ...correction, screenMode: 'actions' },
+    { ...correction, executor: 'codex', screenMode: 'navigate' },
+    { ...correction, executor: 'computerUse', screenMode: undefined },
+    { ...correction, executor: 'computerUse', screenMode: null },
+    { ...correction, executor: 'computerUse', screenMode: 'review' },
     { ...correction, executor: null },
     { ...correction, intent: 'followUp', executor: null },
     { ...correction, workingDirectory: 'desktop' },
@@ -542,7 +585,12 @@ test('후속 요청을 분석하는 동안 처음 완료된 결과는 자동으�
   const next = manager.create('next', '거기서 두 번째 항목 열어 줘');
   const create = () => {
     manager.update(source.id, { status: 'completed', result: '목록 확인 완료' });
-    return response({ ...correction, intent: 'followUp', executor: 'computerUse' });
+    return response({
+      ...correction,
+      intent: 'followUp',
+      executor: 'computerUse',
+      screenMode: 'actions',
+    });
   };
   const task = await analyzeTask({ responses: { create } }, manager, next.id, options.signal);
   assert.equal(task.status, 'clarifying');
@@ -1137,6 +1185,105 @@ test('실패한 Codex 작업은 정정할 수 있고 취소된 작업은 정정�
   decide(manager, '조회 취소', 'cancel', corrected.number);
   assert.equal(decide(manager, 'C 폴더 조회', 'correct', corrected.number).status, 'clarifying');
   assert.equal(manager.get(corrected.id).status, 'cancelled');
+});
+
+test('실패한 화면 작업은 새 조건으로 정정하거나 보충할 수 있고 확인 질문과 원본 번호를 구분한다', () => {
+  const manager = createTaskManager();
+  const signal = new AbortController().signal;
+  const screen = {
+    ...correction,
+    executor: 'computerUse',
+    screenMode: 'navigate',
+    summary: '목록에서 A 찾기',
+  };
+  const apply = (analysis) => {
+    const task = manager.create(crypto.randomUUID(), analysis.summary);
+    manager.startAnalysis(task.id, signal);
+    return manager.applyAnalysis(task.id, analysis);
+  };
+  const first = apply({ ...screen, intent: 'new', targetTaskNumber: null });
+  manager.startExecution(first.id, signal);
+  const failed = manager.update(first.id, { status: 'failed', error: '대상 없음' });
+  for (const intent of ['correct', 'clarify']) {
+    const next = apply({ ...screen, intent, summary: '목록에서 B 찾기' });
+    assert.equal(next.status, 'analyzed');
+    assert.equal(next.analysis.summary, '목록에서 B 찾기');
+  }
+  const waiting = decide(manager, '다시 봐 줘', 'unknown', null, '어느 작업을 말해?');
+  const retry = apply({
+    ...screen,
+    intent: 'retry',
+    summary: '첫 번째 거',
+    answerTo: waiting.number,
+  });
+  assert.equal(retry.status, 'analyzed');
+  assert.equal(retry.analysis.summary, screen.summary);
+  assert.equal(manager.get(waiting.id).status, 'cancelled');
+  assert.equal(manager.get(first.id), failed);
+});
+
+test('화면 재시도는 실패한 화면 작업만 참조하고 대상을 임의 선택하지 않는다', () => {
+  const manager = createTaskManager();
+  const signal = new AbortController().signal;
+  const attempt = (targetTaskNumber, intent = 'retry') => {
+    const task = manager.create(crypto.randomUUID(), '다시 봐 줘');
+    manager.startAnalysis(task.id, signal);
+    return manager.applyAnalysis(task.id, {
+      ...correction,
+      executor: 'computerUse',
+      screenMode: 'navigate',
+      targetTaskNumber,
+      intent,
+    });
+  };
+  const other = decide(manager, '파일 확인', 'new', null);
+  manager.startExecution(other.id, signal);
+  manager.update(other.id, { status: 'failed', error: '실패' });
+  const cancelled = attempt(null, 'new');
+  manager.update(cancelled.id, { status: 'cancelled' });
+  const active = attempt(null, 'new');
+  manager.startExecution(active.id, signal);
+  for (const number of [null, 999, other.number, cancelled.number, active.number]) {
+    const retry = attempt(number);
+    assert.equal(retry.status, 'clarifying');
+    assert.equal(manager.startExecution(retry.id, signal), undefined);
+  }
+  assert.equal(manager.get(active.id).status, 'running');
+  manager.update(active.id, { status: 'completed', result: '완료' });
+  assert.equal(attempt(active.number).status, 'clarifying');
+});
+
+test('화면 작업 재시도는 요청 당시의 실패만 참조하고 늦게 분석된 중복 요청을 건너뛴다', async () => {
+  const manager = createTaskManager();
+  const signal = new AbortController().signal;
+  const screen = {
+    ...correction,
+    executor: 'computerUse',
+    screenMode: 'navigate',
+    summary: '목록 찾기',
+  };
+  const first = manager.create('first', screen.summary);
+  manager.startAnalysis(first.id, signal);
+  manager.applyAnalysis(first.id, { ...screen, intent: 'new', targetTaskNumber: null });
+  manager.startExecution(first.id, signal);
+  const retry = { ...screen, intent: 'retry', targetTaskNumber: first.number };
+  const duringRun = manager.create('during', '다시 확인해 줘');
+  const create = () => {
+    manager.update(first.id, { status: 'failed', error: '대상을 찾지 못했어요' });
+    return response(retry);
+  };
+  const early = await analyzeTask({ responses: { create } }, manager, duringRun.id, signal);
+  assert.equal(early.status, 'clarifying');
+
+  const earlier = manager.create('earlier', '다시 해 줘');
+  const latest = manager.create('latest', '지금 다시 봐 줘');
+  manager.startAnalysis(earlier.id, signal);
+  manager.startAnalysis(latest.id, signal);
+  manager.applyAnalysis(latest.id, retry);
+  const stale = manager.applyAnalysis(earlier.id, retry);
+  assert.equal(stale.status, 'cancelled');
+  assert.deepEqual(stale.changedBy, { number: latest.number, intent: 'retry' });
+  assert.equal(manager.startExecution(stale.id, signal), undefined);
 });
 
 test('끝난 조회를 연달아 정정할 때 뒤늦게 분석된 이전 정정은 실행하지 않는다', () => {

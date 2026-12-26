@@ -13,11 +13,17 @@ import { defaultExpression, isExpression } from '../../app/lib/status/expression
 import { isTaskContext } from '../../app/lib/transcript';
 import { checkCodexLogin } from '../codex';
 import { askInWindow } from '../codex/approval';
+import { setupScreenAnalysis } from '../computerUse/analyze';
+import { askScreenInWindow } from '../computerUse/approval';
+import { setupWindowCapture } from '../computerUse/capture';
+import { setupInput } from '../computerUse/click';
+import { createInputEffect } from '../computerUse/effect';
 import { createTaskManager } from '../task';
 import { analyzeTask } from '../task/analyze';
 import { codexReport, startCodexTask } from '../task/codex';
+import { computerUseReport, setupComputerUse } from '../task/computerUse';
 import { llmReport, startLlmTask } from '../task/llm';
-import type { TaskReport } from '../task/types';
+import type { Task, TaskReport } from '../task/types';
 import { resolveWorkingDirectory } from '../task/workingDirectory';
 import { createVrmWindow } from '../vrm';
 import { createLiveSession, openai } from './openai';
@@ -102,8 +108,34 @@ app.whenReady().then(() => {
   win.webContents.on('render-process-gone', () => codexCheck?.abort());
   win.once('closed', () => codexCheck?.abort());
 
-  // 개발용 미리보기에는 고정된 예시만 표시한다. 서버에 명령을 보내지 않는다.
-  if (!app.isPackaged && devURL) {
+  // 수동 미리보기와 음성 위임이 서로의 캡처 및 입력 제안을 덮어쓰지 않게 한다.
+  const devMode = !app.isPackaged && !!devURL;
+  function isPreviewFrame(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
+    return devMode && isAppFrame(event) && !computerUse.busy();
+  }
+  const effect = createInputEffect(win, pageURL, (point) => avatar.setPointingTarget(point));
+  const capture = setupWindowCapture(win, pageURL, isPreviewFrame, (id, display, task) => {
+    inputs.captured(id, display, task);
+    if (display) effect.prepare();
+  });
+  const inputs = setupInput(win, isAppFrame, capture.recapture, effect.start, isPreviewFrame);
+  const previewAnalysis = devMode && setupScreenAnalysis(win, openai, isPreviewFrame, inputs);
+  const computerUse = setupComputerUse(
+    openai,
+    capture,
+    inputs,
+    askScreenInWindow,
+    () => effect.previewing() || (previewAnalysis && previewAnalysis.busy()),
+  );
+  if (devMode) {
+    ipc.handle('computer-use:preview', (event, play: unknown) => {
+      if (!isAppFrame(event) || !win.isVisible() || win.isMinimized() || typeof play !== 'boolean')
+        return 'stopped';
+      if (play && computerUse.busy()) return 'busy';
+      return effect.previewEffect(play);
+    });
+
+    // Codex 승인 미리보기에는 고정된 예시만 표시하고, 서버에 명령을 보내지 않음.
     let preview: AbortController | undefined;
     ipc.handle('codex:preview-approval', async (event) => {
       if (!isAppFrame(event) || preview) return 'cancel';
@@ -211,17 +243,28 @@ app.whenReady().then(() => {
         win.webContents.send('task:update', report);
       }
     };
-    const useLlm = task.analysis?.executor === 'llm';
-    const execution = useLlm
-      ? startLlmTask(openai, manager, task, signal, onUpdate)
-      : startCodexTask(manager, task, {
+    let execution: Task | undefined;
+    let executionReport: ((task: Task) => TaskReport) | undefined;
+    switch (task.analysis?.executor) {
+      case 'computerUse':
+        execution = computerUse.start(manager, task, signal, onUpdate);
+        executionReport = computerUseReport;
+        break;
+      case 'llm':
+        execution = startLlmTask(openai, manager, task, signal, onUpdate);
+        executionReport = llmReport;
+        break;
+      case 'codex':
+        execution = startCodexTask(manager, task, {
           version: app.getVersion(),
           resolveCwd: (requested, previous) =>
             resolveWorkingDirectory(requested, previous, (folder) => app.getPath(folder)),
           signal,
           onUpdate,
         });
-    const executionReport = useLlm ? llmReport : codexReport;
+        executionReport = codexReport;
+        break;
+    }
 
     // 이번 위임과 이 위임이 바꾼 기존 작업을 함께 갱신
     const changed = manager.list().filter((item) => item.changedBy?.number === task.number);
@@ -232,7 +275,7 @@ app.whenReady().then(() => {
       const selectedExecutor =
         status === 'analyzed' ? (analysis?.executor ?? undefined) : undefined;
       const state =
-        item === execution
+        item === execution && executionReport
           ? executionReport(item)
           : { id, number, status, changedBy, question, selectedExecutor, statusAnswer };
       // 분석 원문은 개발 모드에만 전달
@@ -255,26 +298,26 @@ app.whenReady().then(() => {
   win.webContents.on('did-start-loading', disconnectLive);
   win.webContents.on('render-process-gone', disconnectLive);
 
-  // 현재 앱의 메인 화면에서 요청한 마이크만 허용
-  // 음성 권한 요청 확인
+  // 개발 패널에서 선택한 화면의 영상 한 번과 기존 마이크 권한만 허용
   session.setPermissionCheckHandler(
     (sender, permission, _origin, details) =>
       sender === win.webContents &&
       details.isMainFrame &&
-      details.requestingUrl === pageURL && // 마이크 권한을 요청한 페이지가 Soulware 앱 내부인지 확인
-      permission === 'media' &&
-      details.mediaType === 'audio',
+      details.requestingUrl === pageURL &&
+      ((permission === 'media' && details.mediaType === 'audio') ||
+        (permission === 'display-capture' && capture.ready())),
   );
-  // 음성 권한 요청의 승인 여부 확인
   session.setPermissionRequestHandler((sender, permission, allow, details) => {
     allow(
       sender === win.webContents &&
         details.isMainFrame &&
         details.requestingUrl === pageURL &&
-        permission === 'media' &&
         'mediaTypes' in details &&
         details.mediaTypes?.length === 1 &&
-        details.mediaTypes[0] === 'audio',
+        ((permission === 'media' && details.mediaTypes[0] === 'audio') ||
+          (permission === 'display-capture' &&
+            details.mediaTypes[0] === 'video' &&
+            capture.ready())),
     );
   });
 

@@ -19,7 +19,8 @@ export default defineConfig({
         input: {
           index: resolve('src/main/preload.ts'),
           vrm: resolve('src/vrm/preload.ts'),
-          approval: resolve('src/codex/preload.ts'),
+          approval: resolve('src/approval/preload.ts'),
+          computerUse: resolve('src/computerUse/preload.ts'),
         },
       },
     },
@@ -34,6 +35,7 @@ export default defineConfig({
           vrm: resolve('app/vrm.html'),
           pointingRing: resolve('app/pointingRing.html'),
           approval: resolve('app/approval.html'),
+          computerUse: resolve('app/computerUse.html'),
         },
       },
     },

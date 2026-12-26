@@ -99,7 +99,9 @@ export default function TaskDetails({ task, onClose }: TaskDetailsProps) {
               <h3 className='font-semibold text-primary'>{executorLabels[executor]} 작업</h3>
               {task.status === 'queued' && <p>대기열에 있어요. 자리가 나면 순서대로 시작해요.</p>}
               {task.status === 'running' && <p>실행 중이에요.</p>}
-              {task.status === 'awaitingApproval' && <p>승인창에서 답변을 기다리고 있어요.</p>}
+              {task.status === 'awaitingApproval' && (
+                <p>승인창에서 내용을 확인하고 Enter로 허용하거나 Esc로 취소할 수 있어요.</p>
+              )}
               {task.status === 'cancelled' && <p>작업이 취소됐어요.</p>}
               {task.error && <p className='text-destructive'>{task.error}</p>}
               {task.result &&

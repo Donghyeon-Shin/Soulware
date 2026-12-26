@@ -8,6 +8,12 @@ ipcRenderer.on('vrm:pose', (_event, value: PoseState['pose']) => {
   pose = value;
 });
 
+// 가리키는 동안에도 작업 자세를 갱신해 두고, 끝나면 최신 자세로 돌아간다.
+let target: Electron.Point | null = null;
+ipcRenderer.on('vrm:pointing-target', (_event, value: Electron.Point | null) => {
+  target = value;
+});
+
 let expression: Expression = defaultExpression;
 let expressionUntil = 0;
 ipcRenderer.on('vrm:expression', (_event, value: Expression) => {
@@ -47,7 +53,8 @@ const vrmCursor = {
 };
 
 const vrmWindow = {
-  getPose: () => pose,
+  getPose: (): Pick<PoseState, 'pose' | 'target'> =>
+    target ? { pose: 'pointing', target } : { pose },
   // 새 반응이 없으면 잠시 후 기본 표정으로 돌아간다.
   getExpression: () => (performance.now() < expressionUntil ? expression : defaultExpression),
   // 음성 패널이 새로고침되거나 응답을 멈춰도 입이 열린 채 남지 않도록 한다.

@@ -2,6 +2,9 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { ApprovalDecision, CodexLoginStatus } from '../../app/lib/status/codex';
 import type { Expression } from '../../app/lib/status/expression';
 import type { Mouth } from '../../app/lib/vrm/lipSync';
+import type { ScreenAnalysis, ScreenMode } from '../computerUse/analyze';
+import type { CaptureTarget, CaptureWindow } from '../computerUse/capture';
+import type { InputResult } from '../computerUse/click';
 import type { Task, TaskContext, TaskReport } from '../task/types';
 import type { LiveAnswer } from './openai';
 
@@ -48,6 +51,37 @@ const codex = {
   previewApproval: (): Promise<ApprovalDecision> => ipcRenderer.invoke('codex:preview-approval'),
 };
 
+// 모니터 또는 개별 창 캡처
+const windowCapture = {
+  previewEffect: (play: boolean): Promise<'done' | 'stopped' | 'busy'> =>
+    ipcRenderer.invoke('computer-use:preview', play),
+  list: (): Promise<CaptureWindow[]> => ipcRenderer.invoke('capture:list'),
+  select: (target: CaptureTarget): Promise<number | false> =>
+    ipcRenderer.invoke('capture:select', target),
+  finish: (id: number): Promise<void> => ipcRenderer.invoke('capture:finish', id),
+  analyze: (
+    image: ArrayBuffer,
+    question: string,
+    mode: ScreenMode = 'describe',
+    captureId?: number,
+  ): Promise<ScreenAnalysis> =>
+    ipcRenderer.invoke('capture:analyze', image, question, mode, captureId),
+  runInput: async (
+    id: number,
+    kind: 'pointer' | 'keyboard', // Computer Use 동작
+    windowIndex?: number,
+  ): Promise<InputResult> => {
+    if (!navigator.userActivation.isActive)
+      return { message: '실행하려면 해당 동작 버튼을 직접 눌러 주세요.' };
+    if (kind === 'keyboard' && windowIndex !== undefined) {
+      return ipcRenderer.invoke('capture:run-input', id, kind, windowIndex);
+    }
+    return ipcRenderer.invoke('capture:run-input', id, kind);
+  },
+  cancelAnalysis: () => ipcRenderer.send('capture:cancel-analysis'),
+};
+
+if (import.meta.env.DEV) contextBridge.exposeInMainWorld('windowCapture', windowCapture);
 contextBridge.exposeInMainWorld('codex', codex);
 contextBridge.exposeInMainWorld('windowControls', windowControls);
 contextBridge.exposeInMainWorld('liveSession', liveSession);
@@ -55,6 +89,7 @@ contextBridge.exposeInMainWorld('liveSession', liveSession);
 declare global {
   interface Window {
     codex: typeof codex;
+    windowCapture?: typeof windowCapture;
     windowControls: typeof windowControls;
     liveSession: typeof liveSession;
   }

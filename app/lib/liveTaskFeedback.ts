@@ -45,9 +45,8 @@ export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: s
     )
       return;
     delegations.delete(task.id);
-    if ((task.selectedExecutor !== 'codex' && task.selectedExecutor !== 'llm') || task.changedBy)
-      return;
-    // Codex의 확인 질문도 같은 위임 ID로 보내야 짧은 대답을 원래 작업에 연결할 수 있음
+    if (!task.selectedExecutor || task.changedBy) return;
+    // 실행 결과와 확인 질문은 원래 위임 ID로 연결
     const feedback = executionFeedback(task);
     if (!feedback) return;
     const question = task.status === 'clarifying';
@@ -86,7 +85,7 @@ export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: s
       closeQuestion(previous.id);
     }
     onTaskUpdate(task); // 실행 준비 중 발생한 오류도 같은 경로로 안내한다.
-    if (task.selectedExecutor === 'codex' || task.selectedExecutor === 'llm') return;
+    if (task.selectedExecutor) return;
 
     // 정정이나 보충으로 대체된 작업도 cancelled 상태이므로 변경 사유까지 확인
     const cancelled =

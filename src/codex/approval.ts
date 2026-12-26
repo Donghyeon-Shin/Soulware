@@ -5,10 +5,15 @@ export type AskForApproval = (
   signal: AbortSignal,
 ) => Promise<ApprovalDecision>;
 
-// CLI 테스트에서는 Electron을 불러오지 않는다.
-export async function askInWindow(request: CodexApproval, signal: AbortSignal) {
-  const { showCodexApproval } = await import('./approvalWindow');
-  return showCodexApproval(request, signal);
+// CLI 테스트에서는 Electron을 불러오지 않음.
+export async function askInWindow(
+  request: CodexApproval,
+  signal: AbortSignal,
+): Promise<ApprovalDecision> {
+  const { showApproval } = await import('../approval/window.ts');
+  return showApproval(request, signal, { width: 452, maxHeight: 540 }, (value) =>
+    value === 'accept' ? 'accept' : undefined,
+  );
 }
 
 type Change = {
@@ -42,7 +47,7 @@ type ApprovalParams = {
   };
 };
 
-// 명령과 파일 변경은 한 번만 결정한다. 추가 권한은 표시한 범위를 이번 턴에만 부여한다.
+// 명령과 파일 변경은 한 번만 결정. 추가 권한은 표시한 범위를 이번 턴에만 부여.
 export function approvalResult(
   kind: CodexApproval['kind'],
   params: ApprovalParams,
@@ -64,7 +69,7 @@ export function approvalResult(
   return { permissions, scope: 'turn' };
 }
 
-// 실제 실행 내용은 서버가 보낸 명령과 변경 목록에서만 가져온다.
+// 실제 실행 내용은 서버가 보낸 명령과 변경 목록에서만 가져옴.
 export function readApproval(
   method: string,
   params: ApprovalParams,
@@ -73,7 +78,7 @@ export function readApproval(
   const reason = typeof params.reason === 'string' ? params.reason : undefined;
   if (method === 'item/commandExecution/requestApproval') {
     const choices = params.availableDecisions;
-    // 샌드박스 밖의 명령은 거절 대신 턴 취소만 제공하기도 한다.
+    // 샌드박스 밖의 명령은 거절 대신 턴 취소만 제공하기도 함.
     const cancelOnDecline = choices && !choices.includes('decline');
     if (
       choices &&

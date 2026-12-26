@@ -200,13 +200,19 @@ function VrmViewer() {
         if (now + 0.5 < nextFrame) return requestFrame();
 
         const state = readPreview();
-        const activePose = desktop ? window.vrmWindow.getPose() : state.pose;
+        const active = desktop ? window.vrmWindow.getPose() : state;
         const mouth = desktop ? window.vrmWindow.getMouth() : undefined;
         const expression = desktop ? window.vrmWindow.getExpression() : state.expression;
         const cursor = window.vrmCursor.getPosition();
         const moved = cursor?.x !== lastCursor?.x || cursor?.y !== lastCursor?.y;
         const reacting = !!mouth || expression !== state.expression;
-        if (moved || state !== lastPreview || activePose !== 'idle' || state.speaking || reacting) {
+        if (
+          moved ||
+          state !== lastPreview ||
+          active.pose !== 'idle' ||
+          state.speaking ||
+          reacting
+        ) {
           lastActive = now;
         }
         lastCursor = cursor;
@@ -219,16 +225,13 @@ function VrmViewer() {
         const delta = Math.min((now - lastFrame) / 1000, 0.1);
         lastFrame = now;
 
-        pose.update(
-          desktop ? { ...state, pose: activePose, expression, speaking: !!mouth, mouth } : state,
-          {
-            elapsedMs: now - start,
-            delta,
-            cursor,
-            eyeLevel,
-            camera,
-          },
-        );
+        pose.update(desktop ? { ...active, expression, speaking: !!mouth, mouth } : state, {
+          elapsedMs: now - start,
+          delta,
+          cursor,
+          eyeLevel,
+          camera,
+        });
         // 확대·축소 중에는 zoom이 화면 주사율에 맞춰 그린다. 물리 계산 주기는 유지한다.
         if (!zoomFrame) render();
         // 고주사율 화면에서도 다음 프레임 직전까지는 쉬고, 마지막 10ms만 화면 갱신에 맞춘다.
