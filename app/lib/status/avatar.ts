@@ -26,9 +26,12 @@ export const initialPose: PoseState = {
   speaking: false,
 };
 
-// 새 요청을 분석하는 동안에도 이미 실행 중인 작업의 타이핑을 유지한다.
+// 새 요청을 분석하는 동안에도 이미 실행 중인 작업의 타이핑을 유지
 export function getTaskPose(tasks: readonly Task[]): PoseState['pose'] {
   if (tasks.some((task) => task.status === 'running' && task.executor === 'codex')) return 'focus';
-  if (tasks.some((task) => task.status === 'analyzing')) return 'thinking';
+  const thinking = tasks.some(
+    (task) => task.status === 'analyzing' || (task.status === 'running' && task.executor === 'llm'),
+  );
+  if (thinking) return 'thinking';
   return 'idle';
 }

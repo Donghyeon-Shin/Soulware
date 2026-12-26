@@ -23,6 +23,7 @@ type RegisteredTask = Pick<Task, 'id' | 'number' | 'status'> & { debugContext?: 
 const liveSession = {
   connect: (sdp: string): Promise<LiveAnswer> => ipcRenderer.invoke('live:connect', sdp),
   disconnect: () => ipcRenderer.send('live:disconnect'),
+  clearSources: () => ipcRenderer.send('task:clear-sources'),
   // 작업 등록
   registerTask: (delegationId: string, context: TaskContext): Promise<RegisteredTask | undefined> =>
     ipcRenderer.invoke('task:register', delegationId, context),

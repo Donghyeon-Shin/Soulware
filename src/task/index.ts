@@ -113,6 +113,7 @@ export function createTaskManager(onStatusChange?: () => void) {
       executor: hasPlan ? change.executor : task.executor,
       instruction: hasPlan ? change.instruction : task.instruction,
       result: hasResult ? change.result : undefined,
+      sources: change.status === 'completed' ? change.sources : undefined,
       voiceSummary: change.status === 'completed' ? change.voiceSummary : undefined,
       // 후속 작업을 위한 codex 컨텍스트 저장
       codexContext:

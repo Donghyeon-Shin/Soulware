@@ -2,6 +2,7 @@ import {
   app,
   BrowserWindow,
   globalShortcut,
+  shell,
   type IpcMainEvent,
   type IpcMainInvokeEvent,
 } from 'electron';
@@ -15,6 +16,8 @@ import { askInWindow } from '../codex/approval';
 import { createTaskManager } from '../task';
 import { analyzeTask } from '../task/analyze';
 import { codexReport, startCodexTask } from '../task/codex';
+import { llmReport, startLlmTask } from '../task/llm';
+import type { TaskReport } from '../task/types';
 import { resolveWorkingDirectory } from '../task/workingDirectory';
 import { createVrmWindow } from '../vrm';
 import { createLiveSession, openai } from './openai';
@@ -40,7 +43,15 @@ app.whenReady().then(() => {
   });
 
   const { ipc, session } = win.webContents;
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  // 라이브가 종료돼도 로그에 남은 검색 출처는 기본 브라우저에서 열 수 있음
+  const sourceUrls = new Set<string>();
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (sourceUrls.has(url) && /^https?:\/\//i.test(url)) {
+      void shell.openExternal(url).catch(() => console.warn('검색 출처를 열지 못했어요.'));
+    }
+    return { action: 'deny' };
+  });
+  win.webContents.on('did-start-loading', () => sourceUrls.clear());
   win.webContents.on('will-navigate', (event) => event.preventDefault());
   ipc.on('window:minimize', () => win.minimize());
   ipc.on('window:close', () => win.close());
@@ -71,6 +82,10 @@ app.whenReady().then(() => {
       event.senderFrame.url === pageURL
     );
   }
+
+  ipc.on('task:clear-sources', (event) => {
+    if (isAppFrame(event)) sourceUrls.clear();
+  });
 
   // 같은 창에서 동시에 여러 App Server를 띄우지 않음
   let codexCheck: AbortController | undefined;
@@ -190,17 +205,23 @@ app.whenReady().then(() => {
 
     if (manager !== taskManager || signal.aborted || manager.get(id) !== task) return [];
     // Renderer는 실행 명령이나 경로를 전달하지 않음
-    const execution = startCodexTask(manager, task, {
-      version: app.getVersion(),
-      resolveCwd: (requested, previous) =>
-        resolveWorkingDirectory(requested, previous, (folder) => app.getPath(folder)),
-      signal,
-      onUpdate(report) {
-        if (!win.isDestroyed() && isAppFrame(event)) {
-          win.webContents.send('task:update', report);
-        }
-      },
-    });
+    const onUpdate = (report: TaskReport) => {
+      if (!win.isDestroyed() && isAppFrame(event)) {
+        for (const source of report.sources ?? []) sourceUrls.add(source.url);
+        win.webContents.send('task:update', report);
+      }
+    };
+    const useLlm = task.analysis?.executor === 'llm';
+    const execution = useLlm
+      ? startLlmTask(openai, manager, task, signal, onUpdate)
+      : startCodexTask(manager, task, {
+          version: app.getVersion(),
+          resolveCwd: (requested, previous) =>
+            resolveWorkingDirectory(requested, previous, (folder) => app.getPath(folder)),
+          signal,
+          onUpdate,
+        });
+    const executionReport = useLlm ? llmReport : codexReport;
 
     // 이번 위임과 이 위임이 바꾼 기존 작업을 함께 갱신
     const changed = manager.list().filter((item) => item.changedBy?.number === task.number);
@@ -212,7 +233,7 @@ app.whenReady().then(() => {
         status === 'analyzed' ? (analysis?.executor ?? undefined) : undefined;
       const state =
         item === execution
-          ? codexReport(item)
+          ? executionReport(item)
           : { id, number, status, changedBy, question, selectedExecutor, statusAnswer };
       // 분석 원문은 개발 모드에만 전달
       if (!app.isPackaged && devURL) return { ...state, analysis, result, error };

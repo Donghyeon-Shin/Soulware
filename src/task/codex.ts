@@ -1,9 +1,9 @@
 import { resolve } from 'node:path';
-import { isWithinTokenLimit } from 'gpt-tokenizer/encoding/o200k_base';
 import { codexLoginLabels } from '../../app/lib/status/codex.ts';
 import { runCodexTask } from '../codex/index.ts';
 import { askInWindow, type AskForApproval } from '../codex/approval.ts';
 import { codexConcurrency, type createTaskManager } from './index.ts';
+import { codexLiveResult, maxCommentaryTokens } from './liveResult.ts';
 import type { Task, TaskReport, TaskUpdate } from './types';
 
 const errors = {
@@ -15,7 +15,6 @@ const errors = {
 
 const maxPaths = 20;
 const maxSummaryLength = 200;
-const maxCommentaryTokens = 500;
 
 // 짧은 결과는 원문을 그대로 전달하므로 음성용 요약을 생략한다.
 const outputSchema = {
@@ -100,34 +99,6 @@ function followUpInstructions(source: Task) {
   ].join('\n');
 }
 
-// GPT-Live 전용 인코딩을 확인할 수 없어 o200k_base로 추정한다. 특수 토큰 표기도 일반 텍스트로 센다.
-function fitsCommentary(text: string) {
-  const options = { disallowedSpecial: new Set<string>() };
-  return isWithinTokenLimit(text, maxCommentaryTokens, options) !== false;
-}
-
-function voiceContent(text?: string) {
-  // Windows 절대 경로나 인증 정보가 섞인 결과는 요약으로 대체한다.
-  const privateData = /\b[a-z]:[\\/]|\\\\|\.env\b|\bsk-[\w-]{16,}|-----BEGIN .*PRIVATE KEY-----/i;
-  if (!text?.trim() || privateData.test(text)) return;
-  const labeled = `작업 결과\n${text}`;
-  if (fitsCommentary(labeled)) return labeled;
-  // 제목 때문에 500토큰을 넘을 때만 제목을 생략한다.
-  if (fitsCommentary(text)) return text;
-}
-
-function liveResult(task: Task) {
-  if (task.status !== 'completed') return;
-  const content = voiceContent(task.result);
-  // 원문 전송 여부는 위에서 토큰으로 판정한다. UTF-8 바이트 수까지 한도 안이면 재시도용 요약도 필요 없다.
-  const needsBackup = !content || Buffer.byteLength(content) > maxCommentaryTokens;
-  const summary =
-    voiceContent(task.voiceSummary) ??
-    (needsBackup ? voiceContent(task.codexContext?.summary) : undefined);
-  if (!content) return { content: summary ?? '작업 결과는 이벤트 로그에서 확인할 수 있어요.' };
-  return { content, fallback: summary !== content ? summary : undefined };
-}
-
 export function codexReport(task: Task): TaskReport {
   const { id, number, status, question, result, error } = task;
   const sourceTaskNumber =
@@ -142,7 +113,7 @@ export function codexReport(task: Task): TaskReport {
     sourceTaskNumber,
     question,
     result,
-    liveResult: liveResult(task),
+    liveResult: codexLiveResult(task),
     error,
   };
 }

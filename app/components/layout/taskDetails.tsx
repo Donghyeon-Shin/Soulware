@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 import { Bot, FileText, UserRound, X } from 'lucide-react';
 import { Button } from '~/components/ui/button';
+import LlmAnswer from './llmAnswer';
 import type { TaskPreview } from '~/hooks/useLiveSession';
 import { executorLabels, intentLabels } from '~/lib/status/taskLabels';
 
@@ -12,6 +13,7 @@ type TaskDetailsProps = {
 export default function TaskDetails({ task, onClose }: TaskDetailsProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const { originalRequest, recentConversation, analysis, changedBy } = task;
+  const executor = task.status !== 'analyzed' && task.selectedExecutor;
 
   useLayoutEffect(() => {
     dialog.current?.showModal();
@@ -67,7 +69,7 @@ export default function TaskDetails({ task, onClose }: TaskDetailsProps) {
               )}
             </h3>
             {task.status === 'analyzing' && <p>요청과 이전 작업을 확인하고 있어요.</p>}
-            {task.status === 'cancelled' && !changedBy && task.selectedExecutor !== 'codex' && (
+            {task.status === 'cancelled' && !changedBy && !executor && (
               <p>라이브가 종료되어 분석을 중단했어요.</p>
             )}
             {changedBy && (
@@ -79,9 +81,7 @@ export default function TaskDetails({ task, onClose }: TaskDetailsProps) {
             {task.status === 'clarifying' && !originalRequest && (
               <p>요청 원문이 없어 분석을 건너뛰었어요.</p>
             )}
-            {task.selectedExecutor !== 'codex' && task.error && (
-              <p className='text-destructive'>{task.error}</p>
-            )}
+            {!executor && task.error && <p className='text-destructive'>{task.error}</p>}
             {analysis?.answerTo && (
               <p className='text-primary'>
                 위임 #{analysis.answerTo}의 확인 질문에 대한 답변이에요.
@@ -91,22 +91,23 @@ export default function TaskDetails({ task, onClose }: TaskDetailsProps) {
             {analysis?.intent === 'followUp' && task.status === 'analyzed' && (
               <p className='text-primary'>후속 작업으로 분류했어요. 아직 실행하지 않았어요.</p>
             )}
-            {task.selectedExecutor !== 'codex' && task.question && (
-              <p className='text-primary'>{task.question}</p>
-            )}
-            {task.selectedExecutor !== 'codex' && task.result && (
-              <p className='text-primary'>{task.result}</p>
-            )}
+            {!executor && task.question && <p className='text-primary'>{task.question}</p>}
+            {!executor && task.result && <p className='text-primary'>{task.result}</p>}
           </section>
-          {task.selectedExecutor === 'codex' && task.status !== 'analyzed' && (
+          {executor && (
             <section className='space-y-2 wrap-anywhere'>
-              <h3 className='font-semibold text-primary'>Codex 작업</h3>
+              <h3 className='font-semibold text-primary'>{executorLabels[executor]} 작업</h3>
               {task.status === 'queued' && <p>대기열에 있어요. 자리가 나면 순서대로 시작해요.</p>}
               {task.status === 'running' && <p>실행 중이에요.</p>}
               {task.status === 'awaitingApproval' && <p>승인창에서 답변을 기다리고 있어요.</p>}
               {task.status === 'cancelled' && <p>작업이 취소됐어요.</p>}
               {task.error && <p className='text-destructive'>{task.error}</p>}
-              {task.result && <p className='whitespace-pre-wrap text-foreground'>{task.result}</p>}
+              {task.result &&
+                (executor === 'llm' ? (
+                  <LlmAnswer result={task.result} sources={task.sources} />
+                ) : (
+                  <p className='whitespace-pre-wrap text-foreground'>{task.result}</p>
+                ))}
               {task.question && <p className='text-primary'>{task.question}</p>}
             </section>
           )}
