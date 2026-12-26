@@ -617,7 +617,7 @@ function llmRequest(manager, id) {
   });
 }
 
-test('LLM은 검색 없이 Luna를 한 번 호출하고 고민하다가 같은 위임의 로그에만 답변을 남긴다', async (t) => {
+test('LLM은 검색 없이 Luna를 한 번 호출하고 짧은 결과를 로그와 같은 위임의 Live에 전달한다', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const manager = createTaskManager();
   const session = new AbortController();
@@ -655,11 +655,20 @@ test('LLM은 검색 없이 Luna를 한 번 호출하고 고민하다가 같은 �
   assert.equal(reports[0].result, answer);
   assert.equal(manager.get(task.id).result, answer);
   assert.equal(getTaskPose(manager.list()), 'idle');
-  t.mock.timers.tick(1000);
+  feedback.onTaskUpdate(reports[0]); // 같은 결과가 또 도착해도 한 번만 말한다.
+  t.mock.timers.tick(600);
+  feedback.waitForPause();
+  t.mock.timers.tick(600);
   assert.equal(sent.length, 0);
+  t.mock.timers.tick(1000);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].type, 'session.commentary.append');
+  assert.equal(sent[0].delegation_id, task.delegationId);
+  assert.equal(sent[0].content, '작업 결과\n' + answer);
 });
 
 test('검색이 필요한 요청만 웹 도구를 호출하고 같은 위임의 결과와 인용을 로그에 전달한다', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const manager = createTaskManager();
   const signal = new AbortController().signal;
   const request = '최근 발표된 자료와 출처를 찾아 줘';
@@ -714,6 +723,124 @@ test('검색이 필요한 요청만 웹 도구를 호출하고 같은 위임의 
   assert.deepEqual(report.sources, [{ url, title: '공식 발표', offsets: [summary.length] }]);
   assert.equal(manager.get(task.id).result, text);
   assert.equal(getTaskPose(manager.list()), 'idle');
+
+  const { feedback, sent, logs } = mockFeedback();
+  feedback.trackTask(task.id, task.delegationId);
+  feedback.onTaskUpdate(report);
+  t.mock.timers.tick(1000);
+  assert.equal(sent.at(-1).content, '긴 답변 #1\n' + summary);
+  assert.equal(sent.at(-1).type, 'session.commentary.append');
+  assert.doesNotMatch(JSON.stringify(sent), /example\.org|공식 발표/);
+  assert.ok(sent.length > 1);
+  for (const event of sent.slice(0, -1)) {
+    assert.equal(event.type, 'session.thinking.append');
+    assert.equal(event.delegation_id, task.delegationId);
+    assert.match(event.content, /자세한 내용/);
+    assert.equal(
+      feedback.handle({ type: 'session.thinking.appended', client_event_id: event.event_id }),
+      true,
+    );
+  }
+  assert.equal(logs.length, 0);
+  feedback.handle({ type: 'session.commentary.appended', client_event_id: sent.at(-1).event_id });
+  assert.deepEqual(logs, ['작업 위임 #1 · 결과 안내 전달']);
+  assert.equal(feedback.latestQuestion(), undefined);
+});
+
+test('긴 본문은 이모지까지 빠짐없이 500토큰 이내의 무음 자료로 나누고 오류도 해당 위임에서 처리한다', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { feedback, sent, logs } = mockFeedback();
+  const details = '근거 하나. '.repeat(55) + '📚'.repeat(530) + ' 마지막 근거야.';
+  const result = '핵심이야.\n\n' + details;
+  const report = llmReport({ id: 'a', number: 3, status: 'completed', result });
+  feedback.trackTask('a', 'live-a');
+  feedback.onTaskUpdate(report);
+  t.mock.timers.tick(2000);
+  assert.ok(sent.length >= 3);
+  assert.equal(sent.filter((event) => event.type === 'session.commentary.append').length, 1);
+  assert.ok(
+    sent.every((event) => event.delegation_id === 'live-a' && countTokens(event.content) <= 500),
+  );
+  const original = sent
+    .slice(0, -1)
+    .map((event) => event.content.split('\n').slice(1).join('\n'))
+    .join('');
+  assert.equal(original, details);
+  assert.equal(
+    feedback.handle({
+      type: 'error',
+      error: { client_event_id: sent[0].event_id, code: 'content_too_long' },
+    }),
+    true,
+  );
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], /세부 내용.*실패/);
+  assert.doesNotMatch(logs[0], /근거/);
+  assert.equal(sent.at(-1).content, '긴 답변 #3\n핵심이야.');
+});
+
+test('요약 문단이 없는 긴 목록은 첫 항목의 이름까지 남기고 긴 문장은 나머지를 참고 자료로 보낸다', () => {
+  const list = '1. 첫 번째 주제\n' + '다음 항목\n'.repeat(50) + '마지막 항목';
+  const report = (result) => llmReport({ number: 1, status: 'completed', result }).liveResult;
+  const { content, details } = report(list);
+  assert.equal(content, '긴 답변 #1\n1. 첫 번째 주제');
+  assert.match(details.at(-1), /마지막 항목/);
+  const sentence = report('한 문장으로 계속 '.repeat(60) + '이어지는 결론이야.');
+  assert.ok(sentence.content.length < 220);
+  assert.match(sentence.details.at(-1), /이어지는 결론이야/);
+});
+
+test('LLM 세부 내용의 로컬 경로는 무음 자료에도 포함하지 않고 중단한 세션은 전송하지 않는다', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { feedback, sent } = mockFeedback();
+  const result = '핵심이야.\n\n' + '상세 설명. '.repeat(45);
+  const task = { id: 'a', number: 1, status: 'completed', result };
+  const sensitive = llmReport({ ...task, result: result + 'C:\\private\\문서.txt' });
+  assert.deepEqual(sensitive.liveResult, {
+    content: '작업 결과는 이벤트 로그에서 확인할 수 있어요.',
+  });
+  feedback.trackTask('a', 'live-a');
+  feedback.onTaskUpdate(llmReport(task));
+  feedback.stop();
+  t.mock.timers.tick(1000);
+  assert.equal(sent.length, 0);
+});
+
+test('추가 설명이 다시 위임되면 선택한 LLM의 본문만 참고하고 같은 검색을 반복하지 않는다', async (t) => {
+  const manager = createTaskManager();
+  const signal = new AbortController().signal;
+  for (const result of ['첫째, A. 둘째, B의 근거.', '다른 작업']) {
+    const source = llmRequest(manager, result);
+    manager.startExecution(source.id, signal);
+    manager.update(source.id, { status: 'completed', result });
+  }
+  const task = manager.create('more', '첫 번째 답변에서 두 번째 내용 더 알려줘.');
+  const analysis = {
+    ...correction,
+    intent: 'followUp',
+    targetTaskNumber: 1,
+    summary: task.originalRequest,
+  };
+  const analyzed = await analyzeTask(
+    { responses: { create: () => response(analysis) } },
+    manager,
+    task.id,
+    signal,
+  );
+  const create = t.mock.fn(async () => ({
+    status: 'completed',
+    output_text: 'B의 근거를 풀어서 설명할게.',
+  }));
+  const done = Promise.withResolvers();
+  startLlmTask({ responses: { create } }, manager, analyzed, signal, done.resolve);
+  const report = await done.promise;
+  assert.equal(create.mock.callCount(), 1);
+  const [body] = create.mock.calls[0].arguments;
+  assert.equal(body.tools, undefined);
+  assert.equal(JSON.parse(body.input).previousAnswer, '첫째, A. 둘째, B의 근거.');
+  assert.doesNotMatch(body.input, /다른 작업/);
+  assert.equal(report.sourceTaskNumber, 1);
+  assert.match(report.liveResult.content, /B의 근거/);
 });
 
 test('LLM은 Codex와 함께 실행해도 타이핑을 유지하고 세션 종료 후 답변은 버린다', async (t) => {

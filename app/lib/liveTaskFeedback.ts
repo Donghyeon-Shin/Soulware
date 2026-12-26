@@ -2,18 +2,18 @@ import type {
   CommentaryAppendEvent,
   CommentaryAppendedEvent,
   ErrorEvent,
+  ThinkingAppendEvent,
+  ThinkingAppendedEvent,
 } from 'openai/resources/live/live';
-import type { TaskReport } from '../../src/task/types';
+import type { LiveResult, TaskReport } from '../../src/task/types';
 
-type Feedback = {
+type Feedback = LiveResult & {
   delegationId: string;
   label: string;
-  content: string;
   questionId?: string;
-  fallback?: string;
 };
 
-function codexFeedback(task: TaskReport) {
+function executionFeedback(task: TaskReport) {
   if (task.status === 'completed') return task.liveResult;
   if (task.status === 'cancelled') return { content: '작업 취소 완료' };
   if (task.status === 'failed') {
@@ -24,7 +24,7 @@ function codexFeedback(task: TaskReport) {
 
 // 확인 질문과 취소·상태·결과 안내는 같은 음성 채널로 전달
 export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: string) => void) {
-  const pending = new Map<string, Omit<Feedback, 'content'> & { closed: boolean }>();
+  const pending = new Map<string, Omit<Feedback, 'content' | 'details'> & { closed: boolean }>();
   let lastQuestion: { id: string; startMs: number } | undefined;
   const delegations = new Map<string, string>();
   const results: Feedback[] = [];
@@ -45,9 +45,10 @@ export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: s
     )
       return;
     delegations.delete(task.id);
-    if (task.selectedExecutor !== 'codex' || task.changedBy) return;
-    // Codex의 확인 질문도 같은 위임 ID로 보내야 짧은 대답을 원래 작업에 연결할 수 있다.
-    const feedback = codexFeedback(task);
+    if ((task.selectedExecutor !== 'codex' && task.selectedExecutor !== 'llm') || task.changedBy)
+      return;
+    // Codex의 확인 질문도 같은 위임 ID로 보내야 짧은 대답을 원래 작업에 연결할 수 있음
+    const feedback = executionFeedback(task);
     if (!feedback) return;
     const question = task.status === 'clarifying';
     results.push({
@@ -59,7 +60,7 @@ export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: s
     waitForPause();
   }
 
-  // 두 화자의 자막이 이어지는 동안에는 Codex 결과와 질문을 잠시 미룸
+  // 두 화자의 자막이 이어지는 동안에는 작업 결과와 질문을 잠시 미룸
   function waitForPause() {
     if (!results.length) return;
     clearTimeout(timer);
@@ -85,7 +86,7 @@ export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: s
       closeQuestion(previous.id);
     }
     onTaskUpdate(task); // 실행 준비 중 발생한 오류도 같은 경로로 안내한다.
-    if (task.selectedExecutor === 'codex') return;
+    if (task.selectedExecutor === 'codex' || task.selectedExecutor === 'llm') return;
 
     // 정정이나 보충으로 대체된 작업도 cancelled 상태이므로 변경 사유까지 확인
     const cancelled =
@@ -105,10 +106,28 @@ export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: s
     append({ delegationId, content, label, questionId: question ? task.id : undefined });
   }
 
-  function append({ delegationId, content, label, questionId, fallback }: Feedback) {
+  function append({ details, ...feedback }: Feedback) {
+    // 같은 위임의 참고 자료를 먼저 넣고, 실제로 말할 내용은 한 번만 보냄
+    for (const content of details ?? []) {
+      sendEvent(
+        {
+          delegationId: feedback.delegationId,
+          label: `${feedback.label} (세부 내용)`,
+          content,
+        },
+        'session.thinking.append',
+      );
+    }
+    sendEvent(feedback, 'session.commentary.append');
+  }
+
+  function sendEvent(
+    { delegationId, content, label, questionId, fallback }: Feedback,
+    type: CommentaryAppendEvent['type'] | ThinkingAppendEvent['type'],
+  ) {
     const eventId = crypto.randomUUID();
-    const event: CommentaryAppendEvent = {
-      type: 'session.commentary.append', // GPT-Live 결과 이벤트 append
+    const event: CommentaryAppendEvent | ThinkingAppendEvent = {
+      type,
       event_id: eventId,
       delegation_id: delegationId,
       content: questionId ? `확인 질문\n${content}` : content, // Codex 확인 질문은 별도로 표시
@@ -121,14 +140,14 @@ export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: s
     }
   }
 
-  function handle(event: CommentaryAppendedEvent | ErrorEvent) {
+  function handle(event: CommentaryAppendedEvent | ThinkingAppendedEvent | ErrorEvent) {
     const eventId =
       event.client_event_id ?? (event.type === 'error' && event.error?.client_event_id);
     if (!eventId) return false;
     const feedback = pending.get(eventId);
     if (!feedback) return false;
     pending.delete(eventId);
-    if (feedback.closed) return true;
+    if (feedback.closed || event.type === 'session.thinking.appended') return true;
 
     if (event.type === 'error') {
       // 서버에서 원문 길이를 거절한 경우에만 같은 위임에 요약 요청

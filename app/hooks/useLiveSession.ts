@@ -233,7 +233,10 @@ export function useLiveSession(
           ? event.offset_ms
           : Date.now() - sessionStart;
         void registerTask(id, offsetMs);
-      } else if (event?.type === 'session.commentary.appended') {
+      } else if (
+        event?.type === 'session.commentary.appended' ||
+        event?.type === 'session.thinking.appended'
+      ) {
         if (track.enabled) feedback.handle(event);
       } else if (event?.type === 'decision.event') {
         if (!sessionStart || !track.enabled) return;

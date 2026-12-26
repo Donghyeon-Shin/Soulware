@@ -79,6 +79,9 @@ export type Task = Readonly<{
 
 export type TaskContext = Pick<Task, 'originalRequest' | 'recentConversation'>;
 
+// content만 바로 말하고, details는 같은 대화에서 이어지는 질문에 참고
+export type LiveResult = { content: string; fallback?: string; details?: readonly string[] };
+
 export type TaskReport = Pick<
   Task,
   | 'id'
@@ -95,5 +98,5 @@ export type TaskReport = Pick<
   webSearch?: boolean;
   statusAnswer?: string;
   sourceTaskNumber?: number;
-  liveResult?: { content: string; fallback?: string };
+  liveResult?: LiveResult;
 };
