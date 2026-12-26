@@ -94,7 +94,11 @@ function setup(t) {
       },
     },
   });
-  const clicks = setupInput(panel, (event) => event === frame);
+  const recapture = t.mock.fn(async () => ({
+    display,
+    frame: { id: 4, width: 120, height: 90, rgba: new ArrayBuffer(120 * 90 * 4) },
+  }));
+  const clicks = setupInput(panel, (event) => event === frame, recapture);
   clicks.captured(3, display);
   const prepare = (first = action, ...rest) =>
     clicks.prepare(3, new ArrayBuffer(0), [first, ...rest]);
@@ -102,7 +106,10 @@ function setup(t) {
     panel,
     clicks,
     prepare,
-    execute: (sender, id, kind = 'click', index) => execute(sender, id, kind, index),
+    recapture,
+    run: execute,
+    execute: async (sender, id, kind = 'click', index) =>
+      (await execute(sender, id, kind, index)).message,
   };
 }
 
@@ -124,6 +131,64 @@ async function advanceInput(t) {
   await Promise.resolve();
   t.mock.timers.tick(150);
 }
+
+for (const [title, actions, kind] of [
+  ['클릭', [action], 'click'],
+  ['클릭과 한글 입력', [action, textAction, enter], 'keyboard'],
+  ['키보드 단독', [textAction], 'keyboard'],
+]) {
+  winTest(
+    title + ' 후 원래 모니터만 한 번 캡처하고 새 화면 번호로 다음 제안을 받는다',
+    async (t) => {
+      const { clicks, prepare, run, recapture } = setup(t);
+      const offer = await prepare(...actions);
+      const result = run(frame, offer.id, kind, 0);
+      assert.equal(recapture.mock.callCount(), 0);
+      await advanceInput(t);
+      const reply = await result;
+      assert.equal(reply.frame.id, 4);
+      assert.equal(recapture.mock.callCount(), 1);
+      assert.equal(recapture.mock.calls[0].arguments[0], display.id);
+      assert.equal(send.mock.callCount(), actions.length > 1 ? 2 : 1);
+      assert.ok((await prepare()).reason);
+      const next = await clicks.prepare(reply.frame.id, new ArrayBuffer(0), [action]);
+      assert.equal(next.title, '테스트 창');
+      assert.notEqual(next.id, offer.id);
+    },
+  );
+}
+
+winTest('재캡처 실패 시 입력 성공을 보존하고 이전 제안을 다시 실행하지 않는다', async (t) => {
+  const { prepare, run, recapture } = setup(t);
+  recapture.mock.mockImplementationOnce(async () => {
+    throw new Error('capture failed');
+  });
+  const offer = await prepare();
+  const result = run(frame, offer.id, 'click');
+  await advanceInput(t);
+  const reply = await result;
+  assert.equal(reply.frame, null);
+  assert.match(reply.message, /보냈어요/);
+  await run(frame, offer.id, 'click');
+  assert.equal(send.mock.callCount(), 1);
+  assert.equal(recapture.mock.callCount(), 1);
+});
+
+winTest('재캡처 중 수동 캡처가 시작되면 늦은 자동 화면을 버린다', async (t) => {
+  const { prepare, clicks, run, recapture } = setup(t);
+  const wait = Promise.withResolvers();
+  recapture.mock.mockImplementationOnce(() => wait.promise);
+  const result = run(frame, (await prepare()).id, 'click');
+  t.mock.timers.tick(800);
+  await Promise.resolve();
+  clicks.captured(5, display);
+  assert.ok(recapture.mock.calls[0].arguments[1].aborted);
+  wait.resolve({ display, frame: { id: 4 } });
+  const reply = await result;
+  assert.equal(reply.frame, null);
+  assert.match(reply.message, /클릭을 한 번 보냈어요/);
+  assert.ok((await clicks.prepare(5, new ArrayBuffer(0), [action])).id);
+});
 
 // 클릭 좌표 (-60, 45)px는 150% 배율에서 패널 내부 (250, 360)에 해당한다.
 function coverPoint(t, panel) {
@@ -268,13 +333,14 @@ for (const [name, method, replacement] of [
 }
 
 winTest('클릭 직후 대상이 바뀌면 텍스트를 보내지 않는다', async (t) => {
-  const { prepare, execute } = setup(t);
+  const { prepare, execute, recapture } = setup(t);
   const { id } = await prepare(action, textAction);
   t.mock.method(windows, 'GetForegroundWindow', () => 999);
   const result = execute(frame, id, 'keyboard');
   await advanceInput(t);
   assert.match(await result, /포커스/);
   assert.equal(send.mock.callCount(), 1);
+  assert.equal(recapture.mock.callCount(), 1);
 });
 
 winTest('확인 창 없이 첫 클릭만 한 번 전송하고 제안 번호와 캡처를 재사용하지 않는다', async (t) => {
@@ -329,7 +395,7 @@ winTest(
 );
 
 winTest('중지, Esc, 포커스 상실, 재캡처는 대기 중인 입력을 취소한다', async (t) => {
-  const { prepare, execute, panel, clicks } = setup(t);
+  const { prepare, execute, panel, clicks, recapture } = setup(t);
   for (const cancel of [
     clicks.cancel,
     () => panel.webContents.emit('before-input-event', { preventDefault() {} }, { key: 'Escape' }),
@@ -342,6 +408,7 @@ winTest('중지, Esc, 포커스 상실, 재캡처는 대기 중인 입력을 취
     t.mock.timers.tick(800);
     assert.match(await result, /취소/);
   }
+  assert.equal(recapture.mock.callCount(), 0);
   assert.equal(send.mock.callCount(), 0);
 });
 

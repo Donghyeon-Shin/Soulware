@@ -107,8 +107,11 @@ app.whenReady().then(() => {
 
   let captureReady = () => false;
   if (!app.isPackaged && devURL) {
-    const inputs = setupInput(win, isAppFrame);
-    captureReady = setupWindowCapture(win, pageURL, isAppFrame, inputs.captured);
+    const capture = setupWindowCapture(win, pageURL, isAppFrame, (id, display) => {
+      inputs.captured(id, display);
+    });
+    captureReady = capture.ready;
+    const inputs = setupInput(win, isAppFrame, capture.recapture);
     setupScreenAnalysis(win, openai, isAppFrame, inputs);
 
     // Codex 승인 미리보기에는 고정된 예시만 표시하고, 서버에 명령을 보내지 않음.

@@ -3,6 +3,7 @@ import { LoaderCircle, MousePointerClick, ScanText, Square } from 'lucide-react'
 import { Button } from '~/components/ui/button';
 import { ActionList } from './screenActions';
 import type { ScreenAnalysis, ScreenMode } from '../../../src/computerUse/analyze';
+import type { ScreenFrame } from '../../../src/computerUse/capture';
 
 // 미리보기와 함께 닫힘
 // Computer Use 시연용 화면 분석 패널
@@ -11,11 +12,13 @@ export default function ScreenAnalysisPanel({
   captureId,
   result,
   setResult,
+  onRecapture,
 }: {
   canvas: RefObject<HTMLCanvasElement | null>;
   captureId: number;
   result?: ScreenAnalysis;
   setResult: (result: ScreenAnalysis | undefined) => void;
+  onRecapture: (frame: ScreenFrame | null, message: string) => void;
 }) {
   const [question, setQuestion] = useState('');
   const [pending, setPending] = useState<'analysis' | 'input'>();
@@ -78,12 +81,17 @@ export default function ScreenAnalysisPanel({
     // 실행 여부와 관계없이 이 제안은 다시 사용할 수 없음.
     setResult({ actions: proposal.actions });
     try {
-      const message = await bridge.runInput(
+      const { message, frame } = await bridge.runInput(
         offer.id,
         kind,
         'windows' in offer ? windowIndex : undefined,
       );
-      if (!controller.signal.aborted) setInputStatus(message);
+      if (controller.signal.aborted) return;
+      if (frame !== undefined) {
+        setWindowIndex(undefined);
+        onRecapture(frame, message);
+      }
+      setInputStatus(frame ? `${message} 실행 후 화면으로 갱신했어요.` : message);
     } catch {
       if (!controller.signal.aborted)
         setInputStatus('입력 결과를 확인할 수 없어요. 화면을 확인해 주세요.');
@@ -203,7 +211,7 @@ export default function ScreenAnalysisPanel({
         {offer && 'reason' in offer && <p className='mb-2 text-[13px]'>{offer.reason}</p>}
         {pending === 'input' && (
           <p className='mb-2 text-[13px] text-primary'>
-            0.8초 뒤에 실행해요. 대기 중 Esc를 누르거나 다른 창으로 전환하면 중지해요.
+            0.8초 대기 후 실행하고 화면을 갱신해요. 대기 중 Esc로 취소할 수 있어요.
           </p>
         )}
         {inputStatus && <p className='mb-2 text-[13px]'>{inputStatus}</p>}
@@ -211,8 +219,8 @@ export default function ScreenAnalysisPanel({
           <p className='mb-2 text-[13px] text-destructive'>{result.error}</p>
         )}
         <p className='text-xs leading-relaxed text-muted-foreground'>
-          OpenAI에 이 이미지와 입력 내용을 보내요. 동작 제안은 최대 2회 과금될 수 있어요. 버튼에
-          표시된 동작만 실행해요. 텍스트 입력 후 Enter는 누르지 않아요.
+          분석·제안 요청 시에만 화면과 질문을 OpenAI에 보내요. 동작 제안은 최대 2회 과금될 수
+          있어요. 실행 후 같은 모니터를 한 번 자동 캡처해요. 텍스트 입력 후 Enter는 누르지 않아요.
         </p>
       </div>
     </section>

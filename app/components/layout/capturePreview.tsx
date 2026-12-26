@@ -5,7 +5,7 @@ import ScreenAnalysisPanel from './screenAnalysis';
 import { ActionMarkers } from './screenActions';
 import { captureFrame } from '~/lib/capture';
 import type { ScreenAnalysis } from '../../../src/computerUse/analyze';
-import type { CaptureTarget, CaptureWindow } from '../../../src/computerUse/capture';
+import type { CaptureTarget, CaptureWindow, ScreenFrame } from '../../../src/computerUse/capture';
 
 type CapturePreviewProps = {
   mode: 'screen' | 'window';
@@ -28,6 +28,27 @@ export default function CapturePreview({ mode, onClose, onEvent }: CapturePrevie
   const [result, setResult] = useState<ScreenAnalysis>();
   const screen = target === 'screen';
   const name = screen ? '전체 화면' : target?.name;
+
+  // Computer Use 입력 후 결과 확인을 위한 자동 캡처
+  function showAfterInput(frame: ScreenFrame | null, message: string) {
+    const image = canvas.current;
+    if (!image || !dialog.current?.open) return;
+    setResult(undefined);
+    const context = image.getContext('2d');
+    if (!frame || !context) {
+      image.width = 0;
+      setSize(undefined);
+      setError(`${message} 화면을 갱신하지 못했어요. 화면만 다시 캡처해 주세요.`);
+      onEvent('입력 후 자동 캡처 중단');
+      return;
+    }
+    const { id, width, height, rgba } = frame;
+    image.width = width;
+    image.height = height;
+    context.putImageData(new ImageData(new Uint8ClampedArray(rgba), width, height), 0, 0);
+    setSize({ id, width, height });
+    onEvent(`입력 후 자동 캡처 완료 (${width} × ${height})`);
+  }
 
   async function refresh() {
     setSize(undefined);
@@ -220,11 +241,11 @@ export default function CapturePreview({ mode, onClose, onEvent }: CapturePrevie
         </div>
         {size ? (
           <ScreenAnalysisPanel
-            key={size.id}
             captureId={size.id}
             canvas={canvas}
             result={result}
             setResult={setResult}
+            onRecapture={showAfterInput}
           />
         ) : (
           <p className='border-t border-border px-5 py-3 text-xs text-muted-foreground'>

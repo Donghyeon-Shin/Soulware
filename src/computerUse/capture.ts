@@ -1,8 +1,10 @@
 import { BrowserWindow, desktopCapturer, screen, type IpcMainInvokeEvent } from 'electron';
 import { setTimeout as delay } from 'node:timers/promises';
+import { createScreenReader } from './windowsScreen.ts';
 
 export type CaptureWindow = { id: string; name: string };
 export type CaptureTarget = 'screen' | CaptureWindow;
+export type ScreenFrame = { id: number; width: number; height: number; rgba: ArrayBuffer };
 
 async function cursorDisplay() {
   const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
@@ -45,6 +47,7 @@ export function setupWindowCapture(
   let selected: Electron.DesktopCapturerSource | undefined;
   let timeout: ReturnType<typeof setTimeout> | undefined;
   let captureId = 0;
+  let readScreen: ReturnType<typeof createScreenReader> | undefined;
   const excluded: BrowserWindow[] = [];
 
   function reset() {
@@ -53,6 +56,38 @@ export function setupWindowCapture(
     selected = undefined;
     for (const win of excluded.splice(0)) {
       if (!win.isDestroyed()) win.setContentProtection(false);
+    }
+  }
+
+  async function excludeSoulware(signal?: AbortSignal) {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (win.isContentProtected()) continue;
+      win.setContentProtection(true);
+      excluded.push(win);
+    }
+    // Windows는 다음 화면 합성 시점에 제외 설정을 반영.
+    await delay(60, undefined, { signal });
+  }
+
+  // 입력 처리에서만 호출. 마우스가 다른 모니터로 이동해도 원래 화면을 유지.
+  async function recapture(displayId: number, signal: AbortSignal) {
+    if (signal.aborted || !panel.isVisible()) return;
+    reset();
+    const id = captureId;
+    try {
+      await delay(240, undefined, { signal });
+      if (id !== captureId || !panel.isVisible()) return;
+      await excludeSoulware(signal);
+      if (id !== captureId || signal.aborted || !panel.isVisible()) return;
+      const display = screen.getAllDisplays().find((item) => item.id === displayId);
+      if (!display) return;
+      const bounds = screen.dipToScreenRect(null, display.bounds);
+      readScreen ??= createScreenReader();
+      const rgba = readScreen(bounds);
+      if (!rgba) return;
+      return { display, frame: { id, width: bounds.width, height: bounds.height, rgba } };
+    } finally {
+      if (id === captureId) reset();
     }
   }
 
@@ -80,15 +115,9 @@ export function setupWindowCapture(
     )
       return false;
 
-    // Windows는 다음 화면 합성 시점에 제외 설정을 반영, 캡처할 때만 적용
     if (target === 'screen') {
       try {
-        for (const win of BrowserWindow.getAllWindows()) {
-          if (win.isContentProtected()) continue;
-          win.setContentProtection(true);
-          excluded.push(win);
-        }
-        await delay(60);
+        await excludeSoulware();
       } catch {
         reset();
         return false;
@@ -122,7 +151,7 @@ export function setupWindowCapture(
       return grant(null);
     const video = selected;
     if (captured && video?.id.startsWith('screen:')) {
-      // cursorDisplay에서 허용한 단일 모니터는 display_id가 비어도 좌표를 연결한다.
+      // cursorDisplay에서 허용한 단일 모니터는 display_id가 비어도 좌표를 연결.
       const displays = screen.getAllDisplays();
       const display =
         !video.display_id && displays.length === 1
@@ -136,5 +165,5 @@ export function setupWindowCapture(
     timeout = setTimeout(reset, 9000);
     grant({ video });
   });
-  return ready;
+  return { ready, recapture };
 }

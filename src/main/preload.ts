@@ -4,6 +4,7 @@ import type { Expression } from '../../app/lib/status/expression';
 import type { Mouth } from '../../app/lib/vrm/lipSync';
 import type { ScreenAnalysis, ScreenMode } from '../computerUse/analyze';
 import type { CaptureTarget, CaptureWindow } from '../computerUse/capture';
+import type { InputResult } from '../computerUse/click';
 import type { Task, TaskContext, TaskReport } from '../task/types';
 import type { LiveAnswer } from './openai';
 
@@ -67,8 +68,9 @@ const windowCapture = {
     id: number,
     kind: 'click' | 'keyboard', // Computer Use 동작
     windowIndex?: number,
-  ): Promise<string> => {
-    if (!navigator.userActivation.isActive) return '실행하려면 해당 동작 버튼을 직접 눌러 주세요.';
+  ): Promise<InputResult> => {
+    if (!navigator.userActivation.isActive)
+      return { message: '실행하려면 해당 동작 버튼을 직접 눌러 주세요.' };
     if (kind === 'keyboard' && windowIndex !== undefined) {
       return ipcRenderer.invoke('capture:run-input', id, kind, windowIndex);
     }

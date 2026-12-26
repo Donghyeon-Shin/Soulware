@@ -11,7 +11,7 @@ const own = {
   isDestroyed: () => false,
   setContentProtection: mock.fn(),
 };
-const displays = [{ id: 12 }, { id: 37 }];
+const displays = [{ id: 12, bounds: { x: -160, y: 0, width: 160, height: 90 } }, { id: 37 }];
 const screens = [
   { id: 'screen:0:0', display_id: '12' },
   { id: 'screen:1:0', display_id: '37' },
@@ -33,9 +33,14 @@ mock.module('electron', {
       getCursorScreenPoint: () => ({ x: -120, y: 100 }),
       getDisplayNearestPoint: ({ x }) => (x < 0 ? displays[1] : displays[0]),
       getAllDisplays: () => displays,
+      dipToScreenRect: (_, rect) => rect,
     },
     desktopCapturer: { getSources },
   },
+});
+const readScreen = mock.fn(({ width, height }) => new ArrayBuffer(width * height * 4));
+mock.module('../src/computerUse/windowsScreen.ts', {
+  namedExports: { createScreenReader: () => readScreen },
 });
 const { setupWindowCapture } = await import('../src/computerUse/capture.ts');
 
@@ -60,7 +65,12 @@ function setupPanel() {
     },
   });
   const captured = mock.fn();
-  const ready = setupWindowCapture(panel, frame.url, (event) => event === frame, captured);
+  const { ready, recapture } = setupWindowCapture(
+    panel,
+    frame.url,
+    (event) => event === frame,
+    captured,
+  );
   const list = handlers['capture:list'];
   const select = handlers['capture:select'];
   const grant = (overrides = {}) => {
@@ -73,8 +83,62 @@ function setupPanel() {
     );
     return granted;
   };
-  return { panel, frame, ready, list, select, grant, captured, finish: handlers['capture:finish'] };
+  return {
+    panel,
+    frame,
+    ready,
+    list,
+    select,
+    grant,
+    captured,
+    recapture,
+    finish: handlers['capture:finish'],
+  };
 }
+
+test('자동 캡처는 커서 위치와 무관하게 원래 모니터를 읽고 화면 공유 권한을 열지 않는다', async () => {
+  const { recapture, ready, captured, grant } = setupPanel();
+  readScreen.mock.resetCalls();
+  own.setContentProtection.mock.resetCalls();
+  const result = await recapture(12, new AbortController().signal);
+  assert.equal(result.display.id, 12);
+  assert.equal(result.frame.rgba.byteLength, 160 * 90 * 4);
+  assert.deepEqual(
+    readScreen.mock.calls.map((c) => c.arguments[0]),
+    [displays[0].bounds],
+  );
+  assert.deepEqual(
+    own.setContentProtection.mock.calls.map((c) => c.arguments[0]),
+    [true, false],
+  );
+  assert.equal(ready(), false);
+  assert.equal(grant(), null);
+  assert.equal(captured.mock.callCount(), 0);
+});
+
+test('원래 모니터가 사라지면 다른 모니터를 대신 캡처하지 않는다', async () => {
+  const { recapture } = setupPanel();
+  readScreen.mock.resetCalls();
+  assert.equal(await recapture(99, new AbortController().signal), undefined);
+  assert.equal(readScreen.mock.callCount(), 0);
+});
+
+test('자동 캡처 도중 패널을 숨기면 캡처하지 않고 제외 설정을 복원한다', async () => {
+  const { panel, recapture } = setupPanel();
+  own.setContentProtection.mock.resetCalls();
+  const excluded = Promise.withResolvers();
+  own.setContentProtection.mock.mockImplementationOnce(() => excluded.resolve());
+  readScreen.mock.resetCalls();
+  const result = recapture(12, new AbortController().signal);
+  await excluded.promise;
+  panel.emit('hide');
+  assert.equal(await result, undefined);
+  assert.equal(readScreen.mock.callCount(), 0);
+  assert.deepEqual(
+    own.setContentProtection.mock.calls.map((c) => c.arguments[0]),
+    [true, false],
+  );
+});
 
 test('개발 패널에서 선택한 외부 창의 영상만 한 번 허용한다', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
