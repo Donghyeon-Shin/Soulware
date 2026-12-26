@@ -5,6 +5,7 @@ import type { ScreenStep } from './navigation.ts';
 export const reviewInstructions = [
   '지금은 입력 후 결과를 확인하는 단계야. 원래 목표와 앱이 실제로 보낸 입력, 새 화면을 함께 봐.',
   '입력 전송은 성공의 증거가 아니야. 보내지 않은 동작이 실행됐다고 가정하지 마.',
+  '드래그 뒤 창 이동은 앱이 실측한 방향과 거리를 근거로 판단해. 같은 이동을 다시 실행하지 마.',
   '한 번 눌러 행이 선택만 됐다면 똑같이 클릭하지 마. 목록에서 대화방이나 폴더를 여는 목표라면 double_click을 검토해. 대화 본문이나 폴더 내용이 보여야 열린 거야.',
   '목표를 달성한 근거가 화면에 보이면 completed, 진행을 막는 원인이 확실하면 blocked, 결과를 판단하기 어렵거나 사용자 확인이 필요하면 uncertain으로 답해. 근거를 한국어로 짧게 설명해.',
   '더 할 일이 있고 안전한 다음 단계가 확실할 때만 computer 도구로 동작 하나를 제안해. 좌표는 새 화면을 기준으로 다시 찾아.',
@@ -48,6 +49,8 @@ export function reviewInput(
   // 전체 묶음을 실행했을 때만 해당 도구 호출에 결과를 연결.
   if (call?.call_id && call.actions?.length === sent.length) {
     if (history) input.push({ role: 'user', content: history });
+    else if (sent[0]?.type === 'drag')
+      input.push({ role: 'user', content: '앱에서 확인한 드래그 결과\n' + message });
     input.push(call, screenOutput(call.call_id, imageUrl));
     return input;
   }

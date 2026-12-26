@@ -11,25 +11,32 @@ export default function ComputerUseApproval({ request }: { request: ScreenApprov
     'windows' in input ? input.defaultWindowIndex : undefined,
   );
   const windows = 'windows' in input ? input.windows : undefined;
-  const combined = !windows && !!input.keyboard;
+  const combined = !input.batch && !windows && !!input.keyboard;
+  const kind = input.batch ? 'batch' : windows || combined ? 'keyboard' : 'pointer';
   const { decide } = window.approval;
 
   function approve() {
     if (windows) {
-      if (windowIndex !== undefined) decide({ kind: 'keyboard', windowIndex });
+      if (windowIndex !== undefined) decide({ kind, windowIndex });
       return;
     }
-    decide({ kind: combined ? 'keyboard' : 'pointer' });
+    decide({ kind });
   }
 
   return (
     <ApprovalDialog
       source='Computer Use'
       taskNumber={taskNumber}
-      title='이 화면을 조작할까요?'
+      title={input.batch ? '이 동작들을 순서대로 실행할까요?' : '이 화면을 조작할까요?'}
       reason={reason}
       onApprove={approve}
-      approveLabel={combined ? '클릭과 키 입력 허용' : '허용'}
+      approveLabel={
+        input.batch
+          ? `동작 ${request.actions.length}개 허용`
+          : combined
+            ? '클릭과 키 입력 허용'
+            : '허용'
+      }
       disabled={!!windows && windowIndex === undefined}
       footer={
         windows && (

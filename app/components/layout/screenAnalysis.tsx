@@ -91,7 +91,7 @@ export default function ScreenAnalysisPanel({
       setInputStatus(frame ? `${message} 실행 후 화면으로 갱신했어요.` : message);
       if (frame === undefined) return;
       if (onRecapture(frame, message) && frame) {
-        // 캔버스는 이미 갱신됐지만 React의 captureId는 아직 실행 전 값이다.
+        // 캔버스는 이미 갱신됐지만 React의 captureId는 아직 실행 전 값
         request.current = null;
         await analyze('review', frame.id);
       }

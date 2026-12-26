@@ -1,6 +1,7 @@
 import type { CaptureTarget } from '../../src/computerUse/capture';
 
-// 캡처 API는 AbortSignal을 받지 않는다. 취소된 뒤 늦게 도착한 자원도 정리한다.
+// 캡처 API는 AbortSignal을 받지 않음.
+// 취소된 뒤 늦게 도착한 자원도 정리.
 function waitForCapture<T>(signal: AbortSignal, pending: Promise<T>, discard: (value: T) => void) {
   return new Promise<T>((resolve, reject) => {
     const abort = () => reject(signal.reason);
@@ -61,7 +62,7 @@ export async function captureFrame(
     try {
       frame = await grab();
     } catch (error) {
-      // 첫 프레임만 일시적으로 실패하면 이미 승인된 스트림에서 한 번 더 읽는다.
+      // 첫 프레임만 일시적으로 실패하면 이미 승인된 스트림에서 한 번 더 읽음.
       if (
         !(error instanceof DOMException && error.name === 'UnknownError') ||
         track.readyState !== 'live'

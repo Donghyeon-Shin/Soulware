@@ -1,5 +1,6 @@
 import { Minus, X } from 'lucide-react';
 import { Button } from '~/components/ui/button';
+import ApprovalSettings from './approvalSettings';
 
 export default function Header() {
   return (
@@ -11,6 +12,7 @@ export default function Header() {
         <p className='text-lg font-semibold tracking-[-0.6px]'>Soulware</p>
       </div>
       <div className='flex items-center'>
+        <ApprovalSettings />
         <Button
           id='minimize'
           variant='ghost'

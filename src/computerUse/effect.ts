@@ -125,6 +125,17 @@ export function createInputEffect(
     return {
       escape,
       releaseEscape,
+      next(gesture?: PointerAction) {
+        if (!current) return;
+        if (!gesture) pointAt(null);
+        current = {
+          ...current,
+          action: gesture?.type ?? 'keyboard',
+          phase: 'ready',
+          point: gesture && position(gesture.path[0]),
+        };
+        show();
+      },
       move(point: Electron.Point) {
         if (!current) return;
         current = { ...current, phase: 'dragging', point: position(point) };
@@ -132,7 +143,7 @@ export function createInputEffect(
       },
       end(sent: boolean, keepEscape = false) {
         if (!keepEscape) releaseEscape();
-        if (pointer) pointAt(null);
+        if (pointer || current?.point) pointAt(null);
         if (!sent || !current || !overlay?.isVisible()) return hide();
         current = { ...current, phase: 'done' };
         show();

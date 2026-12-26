@@ -2,11 +2,11 @@ import { app, BrowserWindow, screen, type IpcMainEvent, type IpcMainInvokeEvent 
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { CodexApproval } from '../../app/lib/status/codex';
-import type { ScreenApproval } from '../../app/lib/status/computerUse';
+import type { CloseApproval, ScreenApproval } from '../../app/lib/status/computerUse';
 
-// 요청마다 별도 창을 열고, 허용 응답은 해당 요청을 만든 쪽에서 검증한다.
+// 요청마다 별도 창을 열고, 허용 응답은 해당 요청을 만든 쪽에서 검증
 export function showApproval<T>(
-  request: CodexApproval | ScreenApproval,
+  request: CodexApproval | ScreenApproval | CloseApproval,
   signal: AbortSignal,
   { width, maxHeight }: { width: number; maxHeight: number },
   readAcceptance: (value: unknown) => T | undefined,
@@ -27,7 +27,6 @@ export function showApproval<T>(
     maximizable: false,
     minimizable: false,
     show: false,
-    alwaysOnTop: true,
     skipTaskbar: true,
     webPreferences: {
       preload: join(__dirname, '../preload/approval.js'),
@@ -75,8 +74,11 @@ export function showApproval<T>(
         width: w,
         height: h,
       });
-      // 전역 단축키를 등록하지 않고 현재 승인창에서만 Enter와 Esc를 받는다.
+      // 게임처럼 이미 맨 위에 있는 창보다 앞으로 올리되 포커스를 반복해서 빼앗지 않음.
+      win.setAlwaysOnTop(true, process.platform === 'win32' ? 'screen-saver' : 'floating');
       win.show();
+      win.moveTop();
+      // 전역 단축키를 등록하지 않고 현재 승인창에서만 Enter와 Esc를 받음.
       win.focus();
     });
     webContents.ipc.on('approval:decide', (event, value: unknown) => {

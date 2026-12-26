@@ -9,7 +9,7 @@ function readApiKey() {
   const key = process.env.OPENAI_API_KEY?.trim();
   if (key || app.isPackaged) return key;
 
-  // 개발용 .env는 메인에서만 읽고 process.env에 복사하지 않는다.
+  // 개발용 .env는 메인에서만 읽고 process.env에 복사하지 않음.
   const path = join(app.getAppPath(), '.env');
   if (!existsSync(path)) return;
 
@@ -25,7 +25,7 @@ export const openai = apiKey ? new OpenAI({ apiKey }) : null;
 
 export type LiveAnswer = { sdp: string } | { error: string };
 
-// GPT-Live 세션 생성
+// GPT-Live 세션 생성.
 export async function createLiveSession(sdp: string, signal: AbortSignal): Promise<LiveAnswer> {
   if (!openai) {
     const target = app.isPackaged ? '환경 변수' : '.env';
@@ -49,7 +49,7 @@ export async function createLiveSession(sdp: string, signal: AbortSignal): Promi
     );
     return { sdp: result.transport.sdp };
   } catch (error) {
-    // OpenAI API 오류 처리
+    // OpenAI API 오류 처리.
     if (error instanceof OpenAI.APIError) {
       if (error.status === 401) return { error: 'OpenAI API 키를 확인해 주세요.' };
       if (error.status === 403) return { error: 'GPT-Live 사용 권한을 확인해 주세요.' };

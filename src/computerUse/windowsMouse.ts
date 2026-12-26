@@ -16,7 +16,7 @@ function mouseEvent(flags: number, dx = 0, dy = 0, data = 0) {
   return { type: 0, mouse: { dx, dy, flags, data: data >>> 0, time: 0, extraInfo: 0 } };
 }
 
-// Windows 휠 한 칸은 120 단위. 실제 스크롤 거리는 앱과 사용자 설정마다 다르다.
+// Windows 휠 한 칸은 120 단위. 실제 스크롤 거리는 앱과 사용자 설정마다 다름.
 function wheelDelta(pixels: number) {
   return Math.sign(pixels) * Math.max(1, Math.round(Math.abs(pixels) / 100)) * 120;
 }
@@ -35,6 +35,8 @@ export function createWindowsMouse() {
   const user = koffi.load('user32.dll');
   const keyState = user.func('int16_t __stdcall GetAsyncKeyState(int)');
   const getClip = user.func('int __stdcall GetClipCursor(void *)');
+  const cursor = user.func('int __stdcall GetPhysicalCursorPos(void *)');
+  const doubleClickTime = user.func('uint32_t __stdcall GetDoubleClickTime()');
   const metric = user.func('int __stdcall GetSystemMetrics(int)');
   const mouse = koffi.struct({
     dx: 'int32_t',
@@ -52,12 +54,12 @@ export function createWindowsMouse() {
   ]);
 
   function otherKeyHeld() {
-    // 드래그 중에는 앱이 누른 왼쪽 버튼을 제외하고 Esc, 보조 키 등을 확인한다.
+    // 드래그 중에는 앱이 누른 왼쪽 버튼을 제외하고 Esc, 보조 키 등을 확인.
     return [2, 4, 5, 6, 16, 17, 18, 27, 91, 92].some((key) => keyState(key) < 0);
   }
 
   function releaseLeft() {
-    // 해제 입력이 전달되지 않은 경우에만 한 번 더 시도한다.
+    // 해제 입력이 전달되지 않은 경우에만 한 번 더 시도.
     const up = [mouseEvent(leftUp)];
     for (let attempt = 0; attempt < 2; attempt++) {
       if (send(1, up, input.size) === 1) return true;
@@ -65,11 +67,17 @@ export function createWindowsMouse() {
     return false;
   }
 
+  function atPoint({ x, y }: Point) {
+    const position = new Int32Array(2);
+    return !!cursor(position) && position[0] === x && position[1] === y;
+  }
+
   async function run(
     action: PointerAction,
     signal: AbortSignal,
     stillActive: () => boolean,
-    onDrag?: (point: Point) => void,
+    onDrag: ((point: Point) => void) | undefined,
+    canPress: () => boolean,
   ) {
     if (signal.aborted || keyState(1) < 0 || otherKeyHeld() || metric(23)) return false;
     const clip = new Int32Array(4);
@@ -85,35 +93,58 @@ export function createWindowsMouse() {
     }
     if (!moves.length) return false;
 
-    const events = [moves[0]];
     if (action.type === 'scroll') {
-      // Windows 세로 휠은 양수가 위쪽이다. 가로와 세로는 별도 이벤트로 보낸다.
+      const events = [moves[0]];
+      // Windows 세로 휠은 양수가 위쪽. 가로와 세로는 별도 이벤트로 보냄.
       if (action.scrollY) events.push(mouseEvent(wheel, 0, 0, -wheelDelta(action.scrollY)));
       if (action.scrollX)
         events.push(mouseEvent(horizontalWheel, 0, 0, wheelDelta(action.scrollX)));
-    } else if (action.type === 'drag') {
-      if (moves.length < 2 || send(2, [moves[0], mouseEvent(leftDown)], input.size) !== 2)
+      return send(events.length, events, input.size) === events.length;
+    }
+    if (action.type === 'drag' && moves.length < 2) return false;
+
+    // 프레임마다 입력을 읽는 앱도 이동, 누름, 놓기를 따로 인식할 시간을 줌.
+    if (send(1, [moves[0]], input.size) !== 1) return false;
+    await timers.setTimeout(80, undefined, { signal });
+    const double = action.type === 'double_click';
+    const interval = double ? Math.min(48, Math.floor(doubleClickTime() / 3)) : 56;
+    for (let press = 0; press < (double ? 2 : 1); press++) {
+      if (press) {
+        await timers.setTimeout(interval, undefined, { signal });
+        if (!stillActive()) return false;
+      }
+      // 첫 클릭은 비활성 창도 가능. 대기 중 창이나 실제 커서가 바뀌면 누르지 않음.
+      if (
+        signal.aborted ||
+        keyState(1) < 0 ||
+        otherKeyHeld() ||
+        !canPress() ||
+        !atPoint(action.path[0])
+      )
         return false;
+      if (send(1, [mouseEvent(leftDown)], input.size) !== 1) return false;
       let released = false;
       try {
-        for (let i = 1; i < moves.length; i++) {
-          await timers.setTimeout(16, undefined, { signal });
-          if (otherKeyHeld() || !stillActive() || send(1, [moves[i]], input.size) !== 1)
-            return false;
-          onDrag?.(action.path[i]);
+        await timers.setTimeout(interval, undefined, { signal });
+        if (action.type === 'drag') {
+          for (let i = 1; i < moves.length; i++) {
+            if (i > 1) await timers.setTimeout(16, undefined, { signal });
+            if (otherKeyHeld() || !stillActive() || !atPoint(action.path[i - 1])) return false;
+            if (send(1, [moves[i]], input.size) !== 1) return false;
+            onDrag?.(action.path[i]);
+          }
+          // 마지막 이동을 앱에서 드롭 대상으로 확정한 뒤 버튼을 놓음.
+          await timers.setTimeout(72, undefined, { signal });
+          if (!stillActive()) return false;
         }
+        if (otherKeyHeld() || !atPoint(action.path.at(-1)!)) return false;
       } finally {
-        // 중단, 포커스 상실, 일부 전송 실패 시에도 버튼을 놓는다.
+        // 중단, 포커스 상실, 일부 전송 실패 시에도 버튼을 놓음.
         released = releaseLeft();
       }
-      return released;
-    } else {
-      events.push(mouseEvent(leftDown), mouseEvent(leftUp));
-      if (action.type === 'double_click') events.push(mouseEvent(leftDown), mouseEvent(leftUp));
+      if (!released) return false;
     }
-    const count = send(events.length, events, input.size);
-    if (events[count - 1]?.mouse.flags === leftDown) releaseLeft();
-    return count === events.length;
+    return true;
   }
 
   return { run };

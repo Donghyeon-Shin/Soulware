@@ -11,6 +11,12 @@ import type { LiveAnswer } from './openai';
 const windowControls = {
   minimize: () => ipcRenderer.send('window:minimize'),
   close: () => ipcRenderer.send('window:close'),
+  getAlwaysAllow: (): Promise<boolean> => ipcRenderer.invoke('approval:get-always-allow'),
+  setAlwaysAllow: async (enabled: boolean): Promise<boolean> => {
+    if (!navigator.userActivation.isActive || typeof enabled !== 'boolean')
+      throw new Error('음성 패널에서 직접 설정해 주세요.');
+    return ipcRenderer.invoke('approval:set-always-allow', enabled);
+  },
   onToggleVoice(callback: () => void) {
     const listener = () => callback();
     ipcRenderer.on('voice:toggle', listener);
@@ -38,6 +44,13 @@ const liveSession = {
     ipcRenderer.on('task:update', listener);
     return () => {
       ipcRenderer.removeListener('task:update', listener);
+    };
+  },
+  onTaskActivity(callback: (activity: string) => void) {
+    const listener = (_event: Electron.IpcRendererEvent, activity: string) => callback(activity);
+    ipcRenderer.on('task:activity', listener);
+    return () => {
+      ipcRenderer.removeListener('task:activity', listener);
     };
   },
   // 입 모양

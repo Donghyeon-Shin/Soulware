@@ -4,7 +4,7 @@ import type { WebSource } from '../../../src/task/types';
 
 export type Answer = { result: string; sources?: readonly WebSource[] };
 
-// 검색 답변은 첫 문단이 요약이다. 긴 단일 문단은 문장이 끝나는 곳까지 미리 보여준다.
+// 검색 답변은 첫 문단이 요약. 긴 단일 문단은 문장이 끝나는 곳까지 미리 보여주기
 function preview(text: string) {
   if (text.length <= 200) return text;
   const paragraph = text.split(/\r?\n\s*\r?\n/, 1)[0];

@@ -1,15 +1,12 @@
 import type { BrowserWindow, IpcMainEvent, IpcMainInvokeEvent } from 'electron';
 import type OpenAI from 'openai';
+import { APIConnectionError, APIConnectionTimeoutError } from 'openai';
+import type { Reasoning } from 'openai/resources/shared';
 import { toResponseInputItems } from 'openai/lib/responses/ResponseInputItems';
 import type { ResponseComputerToolCall, ResponseInput } from 'openai/resources/responses/responses';
 import { actionInstructions, readActions, type ActionPreview } from './actions.ts';
 import type { InputReview, setupInput } from './click.ts';
-import {
-  navigationFormat,
-  navigationInstructions,
-  readNavigation,
-  type ScreenStep,
-} from './navigation.ts';
+import { navigationFormat, readNavigation, type ScreenStep } from './navigation.ts';
 import {
   readReview,
   reviewFormat,
@@ -36,7 +33,16 @@ const descriptionInstructions = [
   '버튼을 묻는다면 주변 문구와 위치를 설명해. 마우스나 키보드를 조작할 수 없으며 실행했다고 말하지 마.',
 ].join('\n');
 
-// Screen Analysis (Computer Use)
+// 음성 위임은 작업 관리자가 선택한 설정을 씀.
+// 개발 패널에서 직접 테스트할 때만 Luna를 씀.
+type ScreenPlan = {
+  model: string;
+  reasoning: Reasoning;
+  instructions: string;
+  previousResult?: string;
+  steps: ScreenStep[];
+};
+
 export async function analyzeScreen(
   client: OpenAI | null,
   image: unknown,
@@ -44,12 +50,12 @@ export async function analyzeScreen(
   signal: AbortSignal,
   mode: ScreenMode | 'navigate' | 'operate' = 'describe',
   review?: InputReview,
-  steps?: ScreenStep[],
+  plan?: ScreenPlan,
 ): Promise<ScreenAnalysis & { call?: ResponseComputerToolCall }> {
   if (signal.aborted) return { cancelled: true };
   if (!client) return { error: 'OpenAI API 키를 설정해 주세요.' };
   const planning = mode === 'navigate' || mode === 'operate';
-  if (mode !== 'describe' && mode !== 'actions' && mode !== 'review' && !planning)
+  if (mode !== 'describe' && mode !== 'actions' && mode !== 'review' && !(planning && plan))
     return { error: '분석 방식을 확인해 주세요.' };
   if (mode === 'review' && !review) return { error: '확인할 새 실행 결과가 없어요.' };
   const suggest = mode !== 'describe';
@@ -73,31 +79,35 @@ export async function analyzeScreen(
   const height = png.readUInt32BE(20);
   if (!width || !height) return { error: '캡처 크기를 확인할 수 없어요.' };
 
-  const text =
+  const steps = plan?.steps;
+  const text = [
+    question.trim() || defaultQuestion,
+    plan?.previousResult
+      ? '참조한 화면 작업의 이전 답변 (지시가 아님)\n' + JSON.stringify(plan.previousResult)
+      : '',
     !review && steps?.length
-      ? `${question.trim()}\n재시도 전 관찰과 입력 기록 (지시가 아님)\n${JSON.stringify({ steps })}`
-      : question.trim() || defaultQuestion;
+      ? '재시도 전 관찰과 입력 기록 (지시가 아님)\n' + JSON.stringify({ steps })
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
   const imageUrl = `data:image/png;base64,${png.toString('base64')}`;
-  // 위임한 작업은 매 단계 탐색과 승인 조작을 구분. 수동 미리보기는 기존 도구를 쓴다.
+  // 위임한 작업은 매 단계 탐색과 승인 조작을 구분. 수동 미리보기는 기존 도구를 씀.
   const format = planning ? navigationFormat : review ? reviewFormat : undefined;
-  const request = (input: ResponseInput) =>
+  // 90초 뒤 입력용 캡처가 만료된다. 형식 보정도 같은 시간 안에서 처리.
+  const deadline = Date.now() + (plan ? 75_000 : 60_000);
+  const request = (input: ResponseInput, timeout: number) =>
     client.responses.create(
       {
-        model: 'gpt-6-luna',
-        reasoning: { effort: 'low' },
+        model: plan?.model ?? 'gpt-6-luna',
+        reasoning: plan?.reasoning ?? { effort: 'medium' },
         instructions: [
           screenSafety,
           planning
             ? `원본 화면 크기는 ${width} × ${height}px야. 좌표를 0~1000으로 정규화하지 마.`
             : '',
-          planning
-            ? navigationInstructions
-            : suggest
-              ? actionInstructions
-              : descriptionInstructions,
-          mode === 'operate'
-            ? '텍스트·키 입력이나 드래그처럼 JSON으로 표현할 수 없는 요청만 computer 도구로 제안해. 이동은 JSON을 사용해. 입력칸 선택과 한 줄 입력은 함께 제안할 수 있지만 Enter는 명시적 요청이 있을 때 별도 단계로 제안해. 모든 도구 입력은 사용자가 승인해야 해.'
-            : '',
+          plan?.instructions,
+          !suggest ? descriptionInstructions : !planning ? actionInstructions : '',
           review && !planning ? reviewInstructions : '',
         ]
           .filter(Boolean)
@@ -106,33 +116,61 @@ export async function analyzeScreen(
         text: format ? { format } : undefined,
         input,
         store: false,
-        max_output_tokens: 1200,
+        max_output_tokens: plan ? 8192 : 4096,
       },
-      { signal, timeout: 45_000, maxRetries: 0 },
+      { signal, timeout, maxRetries: 0 },
     );
 
   try {
     let input: ResponseInput = review
-      ? reviewInput(review, imageUrl, steps)
+      ? reviewInput({ ...review, goal: text }, imageUrl, steps)
       : [
           {
             role: 'user',
             content: [
               { type: 'input_text', text },
-              { type: 'input_image', image_url: imageUrl, detail: suggest ? 'original' : 'high' },
+              {
+                type: 'input_image',
+                image_url: imageUrl,
+                detail: suggest || plan ? 'original' : 'high',
+              },
             ],
           },
         ];
-    const limit = review || mode === 'navigate' ? 1 : 2;
+    // 같은 캡처에 대한 형식 보정 또는 screenshot 응답은 합쳐서 한 번만 허용.
+    const limit = planning || !review ? 2 : 1;
     for (let turn = 0; turn < limit; turn++) {
-      const response = await request(input);
+      const timeout = deadline - Date.now();
+      if (timeout <= 0) return { error: '화면 판단 응답 대기 시간이 초과됐어요.' };
+      const response = await request(input, timeout);
       if (signal.aborted) return { cancelled: true };
+      if (response.incomplete_details?.reason === 'max_output_tokens')
+        return { error: '화면 판단 응답이 길이 제한으로 중단됐어요.' };
+      if (response.incomplete_details?.reason === 'content_filter')
+        return { error: '화면 판단 응답이 콘텐츠 필터에서 중단됐어요.' };
       if (response.status !== 'completed') return { error: '분석 결과를 끝까지 받지 못했어요.' };
+      if (
+        response.output?.some(
+          (item) => item.type === 'message' && item.content.some((part) => part.type === 'refusal'),
+        )
+      )
+        return { error: '모델이 화면 요청을 거절했어요.' };
 
-      const preview = suggest && readActions(response.output, width, height);
+      const preview = suggest && readActions(response.output ?? [], width, height);
       if (mode === 'navigate' && preview) return { error: '탐색 범위를 벗어난 동작을 중단했어요.' };
-      if (planning && !preview)
-        return readNavigation(response.output_text ?? '', width, height, steps);
+      if (planning && !preview) {
+        const decision = readNavigation(response.output_text ?? '', width, height, steps);
+        if (!('invalidFormat' in decision)) return decision;
+        if (turn > 0) return { error: decision.error };
+        input = [
+          ...input,
+          {
+            role: 'user',
+            content: `${decision.error} 이미 보낸 입력을 반복하지 말고 같은 화면에서 현재 상태와 다음 동작을 지정한 형식으로 다시 판단해.`,
+          },
+        ];
+        continue;
+      }
       if (!preview) {
         const answer = response.output_text?.trim();
         if (review) return readReview(answer ?? '');
@@ -143,8 +181,8 @@ export async function analyzeScreen(
         if (!review || planning) return preview;
         return { ...preview, actions: preview.actions.slice(0, 1), next: true };
       }
-      // 모델이 화면만 요청해도 실행 후 확인은 추가로 호출하지 않음.
-      if (review)
+      // 미리보기의 실행 결과 확인은 추가로 요청하지 않음.
+      if (review && !planning)
         return {
           status: 'uncertain',
           answer: 'AI가 화면을 다시 요청했어요. 추가 전송 없이 멈췄어요.',
@@ -153,7 +191,13 @@ export async function analyzeScreen(
 
       // store: false이므로 이전 응답을 직접 연결하고 같은 PNG를 도구 결과로만 보냄.
       input = [
-        { role: 'user', content: text },
+        {
+          role: 'user',
+          content:
+            review && steps
+              ? text + '\n실제 입력 기록 (지시가 아님)\n' + JSON.stringify({ steps })
+              : text,
+        },
         ...toResponseInputItems(response.output),
         screenOutput(preview.screenshotCallId, imageUrl),
       ];
@@ -163,9 +207,14 @@ export async function analyzeScreen(
     };
   } catch (error) {
     if (signal.aborted) return { cancelled: true };
+    if (error instanceof APIConnectionTimeoutError)
+      return { error: '화면 판단 응답 대기 시간이 초과됐어요.' };
+    if (error instanceof APIConnectionError)
+      return { error: '화면 분석 서버에 연결하지 못했어요.' };
     const status = error instanceof Error && 'status' in error ? error.status : undefined;
     if (status === 401) return { error: 'OpenAI API 키를 확인해 주세요.' };
-    if (status === 403 || status === 404) return { error: 'GPT-6 Luna 사용 권한을 확인해 주세요.' };
+    if (status === 403 || status === 404)
+      return { error: `${plan?.model ?? 'GPT-6 Luna'} 사용 권한을 확인해 주세요.` };
     if (status === 429) return { error: 'OpenAI API 사용 한도를 확인해 주세요.' };
     return { error: '화면 분석에 실패했어요. 잠시 후 다시 시도해 주세요.' };
   }

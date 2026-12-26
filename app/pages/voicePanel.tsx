@@ -5,6 +5,7 @@ import MicrophoneLevel from '~/components/ui/microphoneLevel';
 import Orb from '~/components/ui/orb';
 import { useLiveSession, type LogEvent } from '~/hooks/useLiveSession';
 import { useMicrophone } from '~/hooks/useMicrophone';
+import { taskActivity } from '~/lib/status/taskLabels';
 import { voiceEvent, voiceLabels, type VoiceMode, type VoicePhase } from '~/lib/status/voice';
 import type { TranscriptLine } from '~/lib/transcript';
 
@@ -17,6 +18,25 @@ function formatElapsed(ms: number) {
   const seconds = Math.floor(ms / 1000);
   const minutes = Math.floor(seconds / 60);
   return `${String(minutes).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+const noTasks = taskActivity([]);
+
+// 연결할 때마다 새로 구독해 이전 세션의 작업 상태가 남지 않게 한다.
+function TaskActivity() {
+  const [activity, setActivity] = useState(noTasks);
+  useEffect(() => window.liveSession?.onTaskActivity(setActivity), []);
+
+  return (
+    <span
+      role='status'
+      title={activity}
+      data-idle={activity === noTasks}
+      className='min-w-0 flex-1 truncate text-right text-xs font-semibold tracking-[-0.2px] text-primary data-[idle=true]:text-muted-foreground'
+    >
+      {activity}
+    </span>
+  );
 }
 
 export default function VoicePanel({ onEvent, onTranscript }: VoicePanelProps) {
@@ -68,9 +88,9 @@ export default function VoicePanel({ onEvent, onTranscript }: VoicePanelProps) {
 
   return (
     <main className='grid min-h-0 grid-rows-[34px_1fr_54px] px-6.5 pt-5 pb-6 [@media(max-height:670px)]:pt-3 [@media(max-height:670px)]:pb-4'>
-      <div className='flex items-center justify-between'>
+      <div className='flex min-w-0 items-center justify-between gap-3'>
         <div
-          className='flex rounded-lg border border-border bg-muted/30 p-1'
+          className='flex shrink-0 rounded-lg border border-border bg-muted/30 p-1'
           role='group'
           aria-label='대화 모드'
         >
@@ -93,7 +113,8 @@ export default function VoicePanel({ onEvent, onTranscript }: VoicePanelProps) {
             라이브
           </button>
         </div>
-        <div className='flex items-center gap-2.5 font-mono tracking-[0.6px] text-muted-foreground'>
+        {phase === 'connected' && <TaskActivity />}
+        <div className='flex shrink-0 items-center gap-2.5 font-mono tracking-[0.6px] text-muted-foreground'>
           <i
             className='size-1.75 rounded-full bg-muted-foreground/60 data-[running=true]:bg-primary'
             data-running={phase === 'demo' || phase === 'connected'}

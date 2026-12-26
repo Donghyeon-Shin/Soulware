@@ -53,7 +53,7 @@ function createBlinkTimer() {
       nextBlink = elapsedMs + blinkDelay();
       return 0;
     }
-    // 빠르게 감고 잠시 멈춘 뒤 조금 더 천천히 뜨기
+    // 빠르게 감고 잠시 멈춘 뒤 조금 더 천천히 뜸.
     return elapsed < closeMs
       ? MathUtils.smoothstep(elapsed, 0, closeMs)
       : 1 - MathUtils.smoothstep(elapsed, openAt, endMs);
@@ -89,7 +89,7 @@ export function createFaceUpdater(vrm: VRM) {
   return (face: FaceState, elapsedMs: number, delta: number, frown: number) => {
     const happy = face.expression === 'happy';
     const blink = blinkAt(elapsedMs, happy);
-    // 이미 감은 눈을 다시 뜨지 않고 웃는 눈으로 이어간다.
+    // 이미 감은 눈을 다시 뜨지 않고 웃는 눈으로 이어감.
     if (happy) weights.happy = Math.max(weights.happy, manager.getValue('blink') ?? 0);
     const frownWeight = happy ? 0 : frown;
     const demo = face.speaking && !face.mouth;
@@ -105,7 +105,7 @@ export function createFaceUpdater(vrm: VRM) {
       manager.setValue(name, MathUtils.damp(current, target, speed, delta));
     };
 
-    // 감정이 들어올 때는 빠르게, 기본 표정으로 돌아갈 때는 부드럽게 전환한다.
+    // 감정이 들어올 때는 빠르게, 기본 표정으로 돌아갈 때는 부드럽게 전환.
     const speed = face.expression === 'neutral' ? 14 : 28;
     for (const { name } of faceOptions) {
       if (name === 'neutral') continue;

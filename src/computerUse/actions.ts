@@ -57,7 +57,7 @@ export function readActions(
       actions.push(action);
     }
   }
-  // 단독 캡처 요청은 화면을 전달하기 위한 중간 단계다.
+  // 단독 캡처 요청은 화면을 전달하기 위한 중간 단계
   if (actions.every((action) => action.type === 'screenshot')) {
     const callId = calls[0].call_id;
     if (calls.length !== 1 || typeof callId !== 'string' || !callId.trim()) {
@@ -65,7 +65,7 @@ export function readActions(
     }
     return { screenshotCallId: callId };
   }
-  // 응답에 도구 호출이 여러 개면 하나의 호출에 전체 실행 결과를 연결하지 않는다.
+  // 응답에 도구 호출이 여러 개면 하나의 호출에 전체 실행 결과를 연결하지 않음.
   if (calls.length === 1 && calls[0].call_id) return { actions, call: calls[0] };
   return { actions };
 }

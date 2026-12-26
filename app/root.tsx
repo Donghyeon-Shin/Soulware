@@ -21,11 +21,12 @@ function Root() {
   const addEvent = useCallback<LogEvent>((message, task) => {
     const preview = task?.preview;
     if (task?.update) {
-      const { selectedExecutor, status, result, sources } = task.update;
-      const answer =
-        (selectedExecutor === 'llm' || selectedExecutor === 'computerUse') &&
-        status === 'completed' &&
-        result
+      const { selectedExecutor, status, result, sources, capabilityAnswer } = task.update;
+      const answer = capabilityAnswer
+        ? { result: capabilityAnswer }
+        : (selectedExecutor === 'llm' || selectedExecutor === 'computerUse') &&
+            status === 'completed' &&
+            result
           ? { result, sources }
           : undefined;
       // 분석 중 지운 내역은 복원하지 않는다.

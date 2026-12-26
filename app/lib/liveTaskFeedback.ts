@@ -11,6 +11,7 @@ type Feedback = LiveResult & {
   delegationId: string;
   label: string;
   questionId?: string;
+  resultId?: string;
 };
 
 function executionFeedback(task: TaskReport) {
@@ -26,6 +27,7 @@ function executionFeedback(task: TaskReport) {
 export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: string) => void) {
   const pending = new Map<string, Omit<Feedback, 'content' | 'details'> & { closed: boolean }>();
   let lastQuestion: { id: string; startMs: number } | undefined;
+  let lastResult: { id: string; startMs: number } | undefined;
   const delegations = new Map<string, string>();
   const results: Feedback[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -55,6 +57,7 @@ export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: s
       delegationId,
       label: `작업 위임 #${task.number} · ${question ? '확인 질문' : '결과 안내'} 전달`,
       questionId: question ? task.id : undefined,
+      resultId: task.status === 'completed' || task.status === 'failed' ? task.id : undefined,
     });
     waitForPause();
   }
@@ -73,6 +76,7 @@ export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: s
 
   function stop() {
     clearTimeout(timer);
+    lastResult = undefined;
     results.length = 0;
     delegations.clear();
     for (const feedback of pending.values()) feedback.closed = true;
@@ -84,7 +88,7 @@ export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: s
       delegations.delete(previous.id);
       closeQuestion(previous.id);
     }
-    onTaskUpdate(task); // 실행 준비 중 발생한 오류도 같은 경로로 안내한다.
+    onTaskUpdate(task); // 실행 준비 중 발생한 오류도 같은 경로로 안내
     if (task.selectedExecutor) return;
 
     // 정정이나 보충으로 대체된 작업도 cancelled 상태이므로 변경 사유까지 확인
@@ -96,13 +100,22 @@ export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: s
           previous.changedBy?.number === task.number &&
           previous.changedBy.intent === 'cancel',
       );
-    const question = task.status === 'clarifying' ? task.question : undefined;
-    const content = cancelled ? '작업 취소 완료' : (question ?? task.statusAnswer);
-    if (!content) return;
+    function notify(kind: string, content: string, questionId?: string) {
+      const label = `작업 위임 #${task.number} · ${kind} 전달`;
+      append({ delegationId, content, label, questionId });
+    }
 
-    const kind = cancelled ? '취소 안내' : question ? '확인 질문' : '상태 안내';
-    const label = `작업 위임 #${task.number} · ${kind} 전달`;
-    append({ delegationId, content, label, questionId: question ? task.id : undefined });
+    if (task.status === 'failed' && task.error) {
+      notify('분석 실패 안내', `요청 분석 실패 · 실행 전\n${task.error}`);
+    } else if (task.status === 'clarifying' && task.question) {
+      notify('확인 질문', task.question, task.id);
+    } else if (cancelled) {
+      notify('취소 안내', '작업 취소 완료');
+    } else if (task.capabilityAnswer) {
+      notify('가능 여부 답변', `가능 여부 답변 · 실행 안 함\n${task.capabilityAnswer}`);
+    } else if (task.statusAnswer) {
+      notify('상태 안내', task.statusAnswer);
+    }
   }
 
   function append({ details, ...feedback }: Feedback) {
@@ -121,7 +134,7 @@ export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: s
   }
 
   function sendEvent(
-    { delegationId, content, label, questionId, fallback }: Feedback,
+    { delegationId, content, label, questionId, resultId, fallback }: Feedback,
     type: CommentaryAppendEvent['type'] | ThinkingAppendEvent['type'],
   ) {
     const eventId = crypto.randomUUID();
@@ -133,7 +146,7 @@ export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: s
     };
     try {
       channel.send(JSON.stringify(event));
-      pending.set(eventId, { delegationId, questionId, label, fallback, closed: false });
+      pending.set(eventId, { delegationId, questionId, resultId, label, fallback, closed: false });
     } catch {
       log(`${label} 실패`);
     }
@@ -158,6 +171,7 @@ export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: s
       ) {
         append({
           delegationId: feedback.delegationId,
+          resultId: feedback.resultId,
           label: feedback.label,
           content: feedback.fallback,
         });
@@ -168,6 +182,14 @@ export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: s
       // 확인 질문만 새 답변을 기다림
       if (feedback.questionId && (!lastQuestion || event.start_ms >= lastQuestion.startMs)) {
         lastQuestion = { id: feedback.questionId, startMs: event.start_ms };
+      }
+      // 응답이 도착한 순서와 관계없이 Live에서 가장 최근에 받은 실행 결과만 이어 쓰기.
+      if (
+        feedback.resultId &&
+        Number.isFinite(event.start_ms) &&
+        (!lastResult || event.start_ms >= lastResult.startMs)
+      ) {
+        lastResult = { id: feedback.resultId, startMs: event.start_ms };
       }
       log(feedback.label);
     }
@@ -191,5 +213,6 @@ export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: s
     send,
     handle,
     latestQuestion: () => lastQuestion,
+    latestResult: () => lastResult,
   };
 }

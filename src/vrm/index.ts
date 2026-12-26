@@ -27,17 +27,17 @@ function trackCursor(win: BrowserWindow, pageURL: string, getBounds: () => Elect
       return;
     }
 
-    // 커서와 창 모두 같은 단위(DIP)다. 창 밖에서는 0보다 작거나 1보다 커진다.
+    // 커서와 창 모두 같은 단위(DIP). 창 밖에서는 0보다 작거나 1보다 커짐.
     const cursor = screen.getCursorScreenPoint();
     const bounds = getBounds();
     if (!bounds.width || !bounds.height) return updateRing();
-    // 마우스가 정지해 있어도 가리키는 대상이나 창 위치는 바뀔 수 있다.
+    // 마우스가 정지해 있어도 가리키는 대상이나 창 위치는 바뀔 수 있음.
     updateRing(cursor, bounds);
     const relative = (point: Electron.Point) => ({
       x: (point.x - bounds.x) / bounds.width,
       y: (point.y - bounds.y) / bounds.height,
     });
-    // Computer Use의 목표는 실제 커서와 별개로 창 이동과 크기 변경을 반영한다.
+    // Computer Use의 목표는 실제 커서와 별개로 창 이동과 크기 변경을 반영.
     const nextTarget = target && relative(target);
     if (lastTarget?.x !== nextTarget?.x || lastTarget?.y !== nextTarget?.y) {
       lastTarget = nextTarget;

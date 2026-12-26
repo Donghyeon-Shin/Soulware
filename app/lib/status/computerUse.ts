@@ -11,7 +11,13 @@ export type ScreenApproval = {
   input: Exclude<InputOffer, { reason: string }>;
 };
 
+export type CloseApproval = {
+  kind: 'closeApp';
+  taskNumber: number;
+  appName: string;
+};
+
 export type ScreenDecision =
   | 'cancel'
   | 'decline'
-  | { kind: 'pointer' | 'keyboard'; windowIndex?: number };
+  | { kind: 'pointer' | 'keyboard' | 'batch'; windowIndex?: number };

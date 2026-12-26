@@ -3,7 +3,7 @@ import { BrowserWindow } from 'electron';
 const size = 88;
 
 // 포인팅 링 창 생성
-// 다른 앱 위에서도 가리킬 수 있게 원만 투명한 창에 띄운다.
+// 다른 앱 위에서도 가리킬 수 있게 원만 투명한 창에 띄움
 function openRing(pageURL: string) {
   const ring = new BrowserWindow({
     width: size,

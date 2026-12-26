@@ -3,6 +3,8 @@ import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 import OpenAI from 'openai';
 import { analyzeScreen, setupScreenAnalysis } from '../src/computerUse/analyze.ts';
+import { readNavigation } from '../src/computerUse/navigation.ts';
+import { createScreenPlanner } from '../src/task/screenPlanner.ts';
 
 // 한 픽셀짜리 PNG와 모의 응답만 사용한다.
 const png =
@@ -31,6 +33,8 @@ test('캡처 한 장과 질문만 보내고 실제 SDK에서 텍스트 설명을
   const [url, init] = fetch.mock.calls[0].arguments;
   assert.equal(String(url), 'https://mock.invalid/v1/responses');
   const body = JSON.parse(init.body);
+  assert.equal(body.model, 'gpt-6-luna');
+  assert.equal(body.reasoning.effort, 'medium');
   assert.equal(body.store, false);
   assert.equal(body.tools, undefined);
   assert.deepEqual(body.input, [
@@ -77,6 +81,41 @@ test('빈 질문은 기본 설명을 요청하고 API 오류나 불완전한 답
   const result = await analyzeScreen(client, image, '', signal);
   assert.ok(result.error);
   assert.doesNotMatch(JSON.stringify(result), /민감한 원문/);
+});
+
+test('잘못된 화면 판단은 원문을 노출하거나 실행하지 않고 실패 원인을 구분한다', () => {
+  const text = (change) =>
+    JSON.stringify({
+      status: 'confirm_click',
+      fact: '민감한 원문',
+      matched: null,
+      reason: '버튼 누르기',
+      windowTitle: null,
+      x: 0,
+      y: 0,
+      scrollY: null,
+      ...change,
+    });
+  for (const [response, cause] of [
+    ['  ', /비어/],
+    ['민감한 원문', /JSON으로/],
+    ['null', /JSON 객체/],
+    [text({ status: undefined }), /진행 상태/],
+    [text({ status: '민감한 원문' }), /지원하지 않는/],
+    [text({ fact: undefined }), /관찰/],
+    [text({ matched: true, fact: ' ' }), /관찰/],
+    [text({ matched: '민감한 원문' }), /조건 일치/],
+    [text({ reason: undefined }), /판단 근거/],
+    [text({ status: 'completed', reason: ' ' }), /판단 근거/],
+    [text({ x: -1 }), /화면 범위/],
+    [text({ status: 'scroll', scrollY: 0 }), /스크롤 거리/],
+  ]) {
+    const result = readNavigation(response, 1, 1);
+    assert.match(result.error, cause);
+    assert.doesNotMatch(result.error, /민감한 원문/);
+    assert.equal(result.actions, undefined);
+    assert.equal(result.status, undefined);
+  }
 });
 
 test('개발 패널 한 곳에서 한 번만 실행하고 취소하거나 숨긴 뒤의 늦은 응답을 무시한다', async (t) => {
@@ -134,12 +173,54 @@ test('동작 제안은 원본 한 장과 목표를 보내고 클릭과 입력을
   assert.equal(fetch.mock.callCount(), 1);
   const body = JSON.parse(fetch.mock.calls[0].arguments[1].body);
   assert.equal(body.model, 'gpt-6-luna');
+  assert.equal(body.reasoning.effort, 'medium');
+  assert.equal(body.max_output_tokens, 4096);
   assert.equal(body.store, false);
   assert.deepEqual(body.tools, [{ type: 'computer' }]);
   assert.deepEqual(body.input[0].content, [
     { type: 'input_text', text: '테스트 검색해 줘' },
     { type: 'input_image', image_url: 'data:image/png;base64,' + png, detail: 'original' },
   ]);
+});
+
+test('음성 조작은 Astra high로 한 번 판단하고 연속 동작의 순서와 호출 번호를 유지한다', async (t) => {
+  const actions = [
+    { type: 'click', button: 'left', x: 0, y: 0 },
+    { type: 'type', text: '테스트' },
+    { type: 'keypress', keys: ['ENTER'] },
+  ];
+  const call = { ...computerCall(actions), call_id: 'call_search' };
+  const create = t.mock.fn(async () => ({ status: 'completed', output: [call] }));
+  const plan = createScreenPlanner({ responses: { create } });
+  const result = await plan({
+    image,
+    goal: '테스트 검색해 줘',
+    signal,
+    mode: 'operate',
+    steps: [],
+  });
+  assert.deepEqual(result, { actions, call });
+  assert.equal(create.mock.callCount(), 1);
+  const [body, options] = create.mock.calls[0].arguments;
+  assert.equal(body.model, 'gpt-6.3-astra');
+  assert.equal(body.reasoning.effort, 'high');
+  assert.equal(body.max_output_tokens, 8192);
+  assert.match(body.instructions, /actions 배열/);
+  assert.ok(options.timeout > 0 && options.timeout <= 75_000);
+  assert.equal(options.maxRetries, 0);
+});
+
+test('같은 캡처에서 형식을 보정할 때도 화면 판단 시간은 새로 시작하지 않는다', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const create = t.mock.fn(async () => {
+    t.mock.timers.tick(75_000);
+    return { status: 'completed', output_text: 'bad json', output: [] };
+  });
+  const plan = createScreenPlanner({ responses: { create } });
+  const result = await plan({ image, goal: '탭 열기', signal, mode: 'navigate', steps: [] });
+  assert.match(result.error, /시간이 초과/);
+  assert.equal(create.mock.callCount(), 1);
+  assert.equal(create.mock.calls[0].arguments[0].tools, undefined);
 });
 
 test('잘못된 좌표, 미완성 응답, 안전 확인이 필요한 동작은 일부만 제안하지 않는다', async () => {
@@ -339,6 +420,42 @@ test('결과 확인은 원래 호출에 새 화면 한 장을 연결하고 다�
       },
     },
   ]);
+});
+
+test('수동 드래그는 이전 단계 목록이 없어도 실측 결과와 새 화면을 원래 도구 호출에 연결한다', async (t) => {
+  const drag = {
+    type: 'drag',
+    path: [
+      { x: 10, y: 20 },
+      { x: 60, y: 20 },
+    ],
+  };
+  const call = { ...computerCall([drag]), call_id: 'call_drag' };
+  const message = '창 크기는 그대로이고 오른쪽 35px 이동했어요.';
+  const create = t.mock.fn(async () => ({
+    status: 'completed',
+    output: [],
+    output_text: JSON.stringify({ status: 'completed', reason: message }),
+  }));
+  const result = await analyzeScreen(
+    { responses: { create } },
+    image,
+    '창 이동',
+    signal,
+    'review',
+    {
+      goal: '창 이동',
+      sent: [drag],
+      call,
+      message,
+    },
+  );
+  assert.equal(result.answer, message);
+  const { input } = create.mock.calls[0].arguments[0];
+  assert.match(input[1].content, /오른쪽 35px/);
+  assert.deepEqual(input[2], call);
+  assert.equal(input[3].call_id, call.call_id);
+  assert.equal(input[3].type, 'computer_call_output');
 });
 
 test('클릭만 전송되면 입력하지 않은 문자열과 Enter는 AI 실행 기록에서 제외한다', async (t) => {

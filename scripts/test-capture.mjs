@@ -119,6 +119,10 @@ test('음성 위임은 패널이 숨겨져 있어도 커서가 있는 모니터 
   assert.equal(grant(), null);
   const actionFrame = await captureForTask(signal, true);
   assert.deepEqual(captured.mock.calls[0].arguments, [actionFrame.id, displays[1], true]);
+  // 창을 복원하는 사이에 커서가 이동해도 준비한 모니터만 읽고 입력 대상도 함께 등록.
+  const pinned = await captureForTask(signal, true, displays[0].id);
+  assert.deepEqual(captured.mock.calls[1].arguments, [pinned.id, displays[0], true]);
+  assert.deepEqual(readScreen.mock.calls.at(-1).arguments[0], displays[0].bounds);
 });
 
 test('음성 작업은 패널이 숨겨져 있어도 원래 모니터만 재캡처하고 미리보기 권한을 열지 않는다', async () => {

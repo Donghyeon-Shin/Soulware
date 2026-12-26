@@ -1,6 +1,6 @@
 import type { DecisionEvent, DecisionTrigger } from 'openai/resources/live/live';
 
-// VRM 미리보기의 이름과 GPT-Live가 표정을 선택하는 기준을 함께 관리한다.
+// VRM 미리보기의 이름과 GPT-Live가 표정을 선택하는 기준을 함께 관리함.
 export const faceOptions = [
   {
     name: 'neutral',
@@ -45,7 +45,7 @@ export function createExpressionTracker() {
   let lastOutputAt = -Infinity;
   let holdUntil = 0;
 
-  // 중립이나 미소가 잠깐 섞여도 표정을 유지한다. 다른 강한 감정으로는 바로 전환한다.
+  // 중립이나 미소가 잠깐 섞여도 표정을 유지. 다른 강한 감정으로는 바로 전환.
   function react(expression: Expression, now: number) {
     if (now < holdUntil && (expression === 'neutral' || expression === 'relaxed')) return;
     if (expression !== 'neutral') holdUntil = now + (expression === 'relaxed' ? 450 : 800);
@@ -56,12 +56,12 @@ export function createExpressionTracker() {
     if (typeof id !== 'string' || !id) return;
     const now = performance.now();
     const output = type === 'session.output_transcript.delta';
-    // 끼어들면 이전 AI 반응은 버리고, 답변을 시작할 때는 방금 들은 말의 반응을 살린다.
+    // 끼어들면 이전 AI 반응은 버리고, 답변을 시작할 때는 방금 들은 말의 반응을 살림.
     if (!output && pending.at(-1)?.type !== type) pending.length = 0;
     pending.push({ id, type, time: now });
     if (pending.length > 32) pending.shift();
 
-    // 웃음이 두 자막에 나뉘어도 AI가 실제로 웃는 대목은 판단 결과를 기다리지 않는다.
+    // 웃음이 두 자막에 나뉘어도 AI가 실제로 웃는 대목은 판단 결과를 기다리지 않음.
     if (!output) {
       outputTail = '';
       return;
@@ -85,7 +85,7 @@ export function createExpressionTracker() {
     );
     if (index < 0) return;
 
-    // 이번 결과까지의 자막을 비우고 2초 넘게 늦은 표정은 무시
+    // 이번 결과까지의 자막을 비우고 2초 넘게 늦은 표정은 무시.
     const source = pending[index];
     pending.splice(0, index + 1);
     const now = performance.now();

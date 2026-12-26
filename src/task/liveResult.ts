@@ -4,7 +4,8 @@ import type { LiveResult, Task } from './types';
 export const maxCommentaryTokens = 500;
 const shortAnswerLength = 200;
 const logOnly = '작업 결과는 이벤트 로그에서 확인할 수 있어요.';
-const privateData = /\b[a-z]:[\\/]|\\\\|\.env\b|\bsk-[\w-]{16,}|-----BEGIN .*PRIVATE KEY-----/i;
+export const privateData =
+  /\b[a-z]:[\\/]|\\\\|\.env\b|\bsk-[\w-]{16,}|-----BEGIN .*PRIVATE KEY-----/i;
 
 // GPT-Live 전용 인코딩을 확인할 수 없어 o200k_base로 추정. 특수 토큰 표기도 일반 텍스트로 셈
 function fitsCommentary(text: string, limit = maxCommentaryTokens) {
@@ -53,7 +54,7 @@ function opening(text: string) {
   return space > start.length / 2 ? start.slice(0, space) : start;
 }
 
-// 실패 사유는 그대로 음성에 전달되므로 화면에서 가져온 설명도 같은 한도를 지킨다.
+// 실패 사유는 그대로 음성에 전달되므로 화면에서 가져온 설명도 같은 한도를 지킴.
 export function screenFailure(reason: string, answer: string) {
   const detail = answer.replace(/https?:\/\/\S+/gi, '').trim();
   const message = reason + ' ' + detail;
