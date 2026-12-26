@@ -5,15 +5,17 @@ import { mock, test } from 'node:test';
 // 실제 창을 띄우지 않고 음수 좌표와 위쪽 작업 표시줄이 있는 화면을 가정한다.
 const area = { x: -1920, y: 40, width: 1920, height: 1040 };
 const display = { workArea: area };
+const windows = [];
 mock.module('electron', {
   namedExports: {
+    BrowserWindow: { getAllWindows: () => windows },
     screen: { getPrimaryDisplay: () => display, getDisplayMatching: () => display },
   },
 });
 const { desktopWindowOptions, setupDesktopWindow } = await import('../src/vrm/desktopWindow.ts');
 
 function setup(t, position = {}) {
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
   const { x, y, width, height } = desktopWindowOptions();
   let bounds = { x, y, width, height, ...position };
   const changes = [];
@@ -25,6 +27,20 @@ function setup(t, position = {}) {
     if (name === 'vrm:scale') scale = (action) => handler(event, action);
   };
   const win = Object.assign(new EventEmitter(), {
+    visible: false,
+    minimized: false,
+    top: false,
+    isVisible: () => win.visible,
+    isMinimized: () => win.minimized,
+    isAlwaysOnTop: () => win.top,
+    setAlwaysOnTop: t.mock.fn((value) => {
+      win.top = value;
+    }),
+    showInactive: t.mock.fn(() => {
+      win.visible = true;
+      win.emit('show');
+    }),
+    moveTop: t.mock.fn(),
     webContents: Object.assign(new EventEmitter(), {
       ipc,
       mainFrame: event.senderFrame,
@@ -38,12 +54,63 @@ function setup(t, position = {}) {
       changes.push(bounds);
     },
   });
+  windows.push(win);
   const avatar = setupDesktopWindow(win, page);
-  t.after(() => win.emit('closed'));
+  t.after(() => {
+    win.emit('closed');
+    windows.length = 0;
+  });
   const finish = (size, sender = event) =>
     ipc.emit('vrm:scale-finished', sender, size.width, size.height);
-  return { scale, finish, avatar, changes, windowBounds: win.getContentBounds };
+  return { win, scale, finish, avatar, changes, windowBounds: win.getContentBounds };
 }
+
+test('아바타를 포커스 없이 표시하고 Windows에서 최상단 순서를 복구한다', (t) => {
+  const { win } = setup(t);
+  const windowsMode = process.platform === 'win32';
+  assert.deepEqual(win.setAlwaysOnTop.mock.calls[0].arguments, [
+    true,
+    windowsMode ? 'screen-saver' : 'floating',
+  ]);
+  t.mock.timers.tick(1000);
+  assert.equal(win.moveTop.mock.callCount(), 0);
+  win.emit('ready-to-show');
+  assert.equal(win.showInactive.mock.callCount(), 1);
+  if (!windowsMode) return;
+  assert.equal(win.moveTop.mock.callCount(), 1);
+  t.mock.timers.tick(1000);
+  assert.equal(win.moveTop.mock.callCount(), 2);
+  assert.equal(win.setAlwaysOnTop.mock.callCount(), 1);
+  win.top = false;
+  win.emit('restore');
+  assert.deepEqual(win.setAlwaysOnTop.mock.calls[1].arguments, [true, 'screen-saver']);
+  assert.equal(win.moveTop.mock.callCount(), 3);
+  win.emit('closed');
+  t.mock.timers.tick(2000);
+  assert.equal(win.moveTop.mock.callCount(), 3);
+});
+
+test(
+  '최소화·숨김 상태를 유지하고 다른 최상단 창이 보이면 아바타를 올리지 않는다',
+  { skip: process.platform !== 'win32' },
+  (t) => {
+    const { win } = setup(t);
+    win.emit('ready-to-show');
+    win.minimized = true;
+    t.mock.timers.tick(1000);
+    win.minimized = false;
+    win.visible = false;
+    t.mock.timers.tick(1000);
+    win.visible = true;
+    windows.push({ isVisible: () => true, isAlwaysOnTop: () => true });
+    t.mock.timers.tick(1000);
+    assert.equal(win.moveTop.mock.callCount(), 1);
+    windows.pop();
+    t.mock.timers.tick(1000);
+    assert.equal(win.moveTop.mock.callCount(), 2);
+    assert.equal(win.showInactive.mock.callCount(), 1);
+  },
+);
 
 test('60ms 간격으로 여섯 번씩 확대·축소해도 각 전환에서 창 크기는 최대 두 번만 바뀐다', (t) => {
   const { scale, finish, avatar, changes, windowBounds } = setup(t);

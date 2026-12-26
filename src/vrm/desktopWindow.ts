@@ -1,4 +1,4 @@
-import { screen, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
+import { BrowserWindow, screen, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
 
 // 고개를 돌릴 때 양쪽 머리카락이 흔들릴 여백도 포함
 const baseWidth = 560;
@@ -27,7 +27,6 @@ export function desktopWindowOptions() {
     backgroundColor: '#00000000',
     hasShadow: false,
     resizable: false,
-    alwaysOnTop: true,
     show: false,
   };
 }
@@ -42,7 +41,25 @@ export function setupDesktopWindow(
     event.senderFrame === contents.mainFrame && contents.getURL() === pageURL;
 
   win.setIgnoreMouseEvents(true);
+  win.setAlwaysOnTop(true, process.platform === 'win32' ? 'screen-saver' : 'floating');
   win.once('ready-to-show', () => win.showInactive());
+  if (process.platform === 'win32') {
+    // 다른 앱이 최상단 창을 열면 항상 위 설정이 켜져 있어도 순서가 밀릴 수 있다.
+    const raiseAvatar = () => {
+      if (win.isDestroyed() || !win.isVisible() || win.isMinimized()) return;
+      // 승인창과 포인팅 효과가 먼저 보이도록 한다.
+      const overlay = BrowserWindow.getAllWindows().some(
+        (other) => other !== win && other.isVisible() && other.isAlwaysOnTop(),
+      );
+      if (overlay) return;
+      if (!win.isAlwaysOnTop()) win.setAlwaysOnTop(true, 'screen-saver');
+      win.moveTop();
+    };
+    win.on('show', raiseAvatar);
+    win.on('restore', raiseAvatar);
+    const timer = setInterval(raiseAvatar, 1000);
+    win.once('closed', () => clearInterval(timer));
+  }
   contents.on('did-start-loading', () => win.setIgnoreMouseEvents(true));
   contents.on('render-process-gone', () => win.setIgnoreMouseEvents(true));
   contents.ipc.on('vrm:controls', (event, active) => {
