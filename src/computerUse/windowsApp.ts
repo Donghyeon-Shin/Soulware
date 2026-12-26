@@ -1,19 +1,17 @@
 import { basename } from 'node:path';
 import type { Rectangle } from 'electron';
 import koffi from 'koffi';
+import { matchesAppName } from '../task/appName.ts';
 
 export type AppWindow = {
   root: number;
   pid: number;
+  contentPid?: number;
   onDisplay: boolean;
   hidden: boolean;
   minimized: boolean;
   foreground: boolean;
 };
-
-function appName(value: string) {
-  return value.normalize('NFKC').toLowerCase().replace(/\s+/g, '');
-}
 
 // 실행 파일의 제품명과 설명을 읽는다. 문서 이름이나 브라우저 탭 제목은 앱 식별에 쓰지 않는다.
 function createProductReader() {
@@ -73,6 +71,8 @@ export function createWindowsApp() {
     'intptr_t',
   ]);
   const owner = user.func('uint32_t __stdcall GetWindowThreadProcessId(uintptr_t, void *)');
+  const className = user.func('int __stdcall GetClassNameW(uintptr_t, void *, int)');
+  const child = user.func('uintptr_t __stdcall FindWindowExW(uintptr_t, uintptr_t, str16, void *)');
   const visible = user.func('int __stdcall IsWindowVisible(uintptr_t)');
   const style = user.func('int32_t __stdcall GetWindowLongW(uintptr_t, int)');
   const getWindow = user.func('uintptr_t __stdcall GetWindow(uintptr_t, uint32_t)');
@@ -88,6 +88,16 @@ export function createWindowsApp() {
   const show = user.func('int __stdcall ShowWindowAsync(uintptr_t, int)');
   const activate = user.func('int __stdcall SetForegroundWindow(uintptr_t)');
   const productNames = createProductReader();
+
+  // 일부 스토어 앱은 ApplicationFrameHost가 창을 표시한다. 실제 앱의 CoreWindow 소유 프로세스도 대조한다.
+  const classBuffer = Buffer.alloc(128);
+  function contentPid(root: number) {
+    const size = className(root, classBuffer, 64);
+    if (classBuffer.toString('utf16le', 0, size * 2) !== 'ApplicationFrameWindow') return;
+    const core = child(root, 0, 'Windows.UI.Core.CoreWindow', null);
+    const pid = new Uint32Array(1);
+    if (core && owner(core, pid)) return pid[0];
+  }
 
   function inspect(root: number, bounds: Rectangle, appRoot?: number): AppWindow | undefined {
     const pid = new Uint32Array(1);
@@ -115,6 +125,7 @@ export function createWindowsApp() {
     return {
       root,
       pid: pid[0],
+      contentPid: contentPid(root),
       hidden,
       onDisplay: !!current && current === monitor(root, 0),
       minimized: !!minimized(root),
@@ -122,10 +133,9 @@ export function createWindowsApp() {
     };
   }
 
-  function find(names: readonly string[], bounds: Rectangle) {
-    const wanted = new Set(names.map(appName).filter(Boolean));
+  function find(names: readonly string[], bounds: Rectangle, includeHidden = false) {
     const windows: AppWindow[] = [];
-    if (!wanted.size) return { windows, running: false };
+    if (!names.length) return { windows, running: false };
 
     // 트레이에만 남아 창이 없는 경우도 구분한다. 실행 파일별 판정은 이번 조회에서만 공유.
     const ids = new Uint32Array(8192);
@@ -150,10 +160,14 @@ export function createWindowsApp() {
       if (!/^[a-z]:\\/i.test(file)) continue;
       if (!files.has(file)) {
         const executable = basename(file).replace(/\.exe$/i, '');
+        // 런처와 업데이트 도구가 본 앱과 같은 제품명을 쓰는 경우가 있다.
+        const helper = /(?:launcher|crashhandler|crashreporter|updater|unins\d*|setup)$/i.test(
+          executable,
+        );
         files.set(
           file,
-          wanted.has(appName(executable)) ||
-            productNames(file).some((name) => wanted.has(appName(name))),
+          matchesAppName(executable, names) ||
+            (!helper && productNames(file).some((name) => matchesAppName(name, names))),
         );
       }
       if (files.get(file)) matched.add(pid);
@@ -162,15 +176,15 @@ export function createWindowsApp() {
 
     const pid = new Uint32Array(1);
     const ok = enumerate((root: number) => {
-      if (owner(root, pid) && matched.has(pid[0])) {
+      if (owner(root, pid) && (matched.has(pid[0]) || matched.has(contentPid(root) ?? 0))) {
         const window = inspect(root, bounds);
-        if (window && matched.has(window.pid)) windows.push(window);
+        if (window && matched.has(window.contentPid ?? window.pid)) windows.push(window);
       }
       return 1;
     }, 0);
     if (!ok) throw new Error('앱의 창 목록을 확인하지 못했어요.');
     const displayed = windows.filter((window) => !window.hidden);
-    return { windows: displayed.length ? displayed : windows, running: true };
+    return { windows: includeHidden || !displayed.length ? windows : displayed, running: true };
   }
 
   return {

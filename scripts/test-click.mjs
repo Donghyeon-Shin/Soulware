@@ -30,9 +30,21 @@ const send = mock.fn((count) => count);
 const sources = mock.fn(async () => [{ id: 'window:2:0' }]);
 mock.module('../src/computerUse/capture.ts', { namedExports: { listWindows: sources } });
 const windows = {
+  K32EnumProcesses: (ids, _size, used) => {
+    ids[0] = process.pid + 1;
+    used[0] = 4;
+    return 1;
+  },
+  OpenProcess: (_access, _inherit, id) => id,
+  CloseHandle: () => 1,
+  QueryFullProcessImageNameW: () => 0,
+  GetFileVersionInfoSizeW: () => 0,
+  EnumWindows: (callback) => callback(2),
+  FindWindowExW: () => 0,
   WindowFromPhysicalPoint: mock.fn(() => 1),
   GetAncestor: () => 2,
   GetWindowThreadProcessId: (_, pid) => (pid[0] = process.pid + 1),
+  GetClassNameW: () => 0,
   GetWindowRect: (_, bounds) => {
     bounds.set([-120, 0, 0, 90]);
     return 1;
@@ -149,6 +161,47 @@ test('가상 데스크톱의 양 끝과 음수 좌표도 정확한 픽셀 중앙
 });
 
 const winTest = process.platform === 'win32' ? test : test.skip;
+winTest('실행 파일명은 공백과 대소문자를 무시하되 다른 버전과 런처는 구분한다', (t) => {
+  const api = createWindowsApp();
+  const names = ['star journey™ 2'];
+  let file;
+  t.mock.method(windows, 'QueryFullProcessImageNameW', (_, __, data, size) => {
+    size[0] = data.write(file, 'utf16le') / 2;
+    return 1;
+  });
+  const metadata = t.mock.method(windows, 'GetFileVersionInfoSizeW');
+  file = 'D:\\Games\\StarJourney2Launcher.exe';
+  assert.equal(api.find(names, bounds).running, false);
+  assert.equal(metadata.mock.callCount(), 0);
+  file = 'D:\\Games\\StarJourney.exe';
+  assert.equal(api.find(names, bounds).running, false);
+  file = 'D:\\Games\\StarJourney2.exe';
+  assert.equal(api.find(names, bounds).windows[0].root, 2);
+});
+
+winTest('스토어 앱은 공용 프레임 내부의 실제 앱 프로세스와 대조한다', (t) => {
+  const api = createWindowsApp();
+  t.mock.method(
+    windows,
+    'GetWindowThreadProcessId',
+    (root, pid) => (pid[0] = process.pid + (root === 2 ? 2 : 1)),
+  );
+  t.mock.method(
+    windows,
+    'GetClassNameW',
+    (_, data) => data.write('ApplicationFrameWindow', 'utf16le') / 2,
+  );
+  t.mock.method(windows, 'FindWindowExW', () => 3);
+  t.mock.method(windows, 'QueryFullProcessImageNameW', (_, __, data, size) => {
+    size[0] = data.write('C:\\Apps\\Test.exe', 'utf16le') / 2;
+    return 1;
+  });
+  const frame = api.find(['Test'], bounds).windows[0];
+  assert.equal(frame.pid, process.pid + 2);
+  assert.equal(frame.contentPid, process.pid + 1);
+  assert.equal(api.find(['Other'], bounds).windows.length, 0);
+});
+
 winTest('숨겨진 독립 앱 창과 최소화된 창의 복원 방식을 구분한다', (t) => {
   const app = createWindowsApp();
   const show = t.mock.method(windows, 'ShowWindowAsync');

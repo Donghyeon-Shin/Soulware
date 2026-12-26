@@ -1,6 +1,7 @@
 import { screen } from 'electron';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { TaskAnalysis } from '../task/types';
+import type { OpenMissingApp } from '../task/appLauncher';
 import { createWindowsApp, type AppWindow } from './windowsApp.ts';
 
 let windows: ReturnType<typeof createWindowsApp> | undefined;
@@ -17,39 +18,76 @@ export async function prepareApp(
   signal: AbortSignal,
   useForeground: boolean,
   windowAction: TaskAnalysis['windowAction'],
+  openMissing?: OpenMissingApp,
 ): Promise<
-  ReadyApp | { action: string; result: string } | { error: string } | { question: string }
+  | ReadyApp
+  | { action: string; result: string }
+  | { error: string }
+  | { question: string }
+  | { stopped: 'cancelled' }
 > {
   signal.throwIfAborted();
   if (process.platform !== 'win32') return { error: '앱 창 제어는 Windows에서만 지원해요.' };
   const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
   const bounds = screen.dipToScreenRect(null, display.bounds);
   const api = (windows ??= createWindowsApp());
-  const { windows: matches, running } = api.find(names, bounds);
+  const newWindow = windowAction === 'newWindow';
+  const launchOnly = newWindow || windowAction === 'open';
+  const initial = newWindow ? api.find(names, bounds, true) : api.find(names, bounds);
+  let matches = initial.windows;
+  let launched = false;
+  if (newWindow) {
+    if (!openMissing) return { error: '새 창을 열 수 없어요.' };
+    // 브라우저는 같은 프로세스에서 새 창을 열 수 있으므로 기존 창 핸들만 제외한다.
+    const existing = new Set(initial.windows.map((window) => window.root));
+    const added = (list: AppWindow[]) =>
+      list.filter((window) => !window.hidden && !existing.has(window.root));
+    const ready = await openMissing(() => {
+      const windows = added(api.find(names, bounds).windows);
+      return { windows, running: windows.length > 0 };
+    }, signal);
+    signal.throwIfAborted();
+    if (!('windows' in ready)) return ready;
+    matches = added(ready.windows);
+    if (!matches.length) return { error: `${names[0]} 새 창을 확인하지 못했어요.` };
+    if (matches.length > 1)
+      return { question: '새 창이 여러 개야. 사용할 창을 맨 앞으로 가져온 다음 알려 줄래?' };
+  } else if (!matches.length && !initial.running && openMissing && !useForeground) {
+    const ready = await openMissing(() => api.find(names, bounds), signal);
+    signal.throwIfAborted();
+    if (!('windows' in ready)) return ready;
+    matches = ready.windows;
+    launched = ready.launched;
+  }
   if (!matches.length) {
     return {
-      error: running
+      error: initial.running
         ? '앱은 실행 중이지만 표시할 창이 없어요. 트레이 등에서 창을 열고 다시 알려 주세요.'
         : '실행 중인 앱 창을 찾지 못했어요. 앱을 열고 다시 알려 주세요.',
     };
   }
 
-  // 여러 창 중 하나를 고르는 확인 질문에 답했을 때만 사용자가 앞에 둔 창을 쓴다.
+  // 단순 실행은 이미 앞에 있는 창으로 충분하다. 후속 조작에는 사용자가 선택한 창만 쓴다.
   const target =
-    matches.length === 1 ? matches[0] : useForeground && matches.find((w) => w.foreground);
+    matches.length === 1
+      ? matches[0]
+      : (windowAction === 'open' || useForeground) && matches.find((w) => w.foreground);
   if (!target) return { question: '창이 여러 개야. 사용할 창을 맨 앞으로 가져온 다음 알려 줄래?' };
-  if (!target.onDisplay)
+  // 앱만 열 때는 다른 모니터에서 전경이 되어도 충분하다. 후속 화면 조작은 원래 모니터로 제한한다.
+  if (!launchOnly && !target.onDisplay)
     return { question: '다른 모니터에 창이 있어. 그쪽으로 마우스를 옮기고 알려 줄래?' };
 
-  const { root, pid, minimized, hidden } = target;
+  const { root, pid, contentPid, minimized, hidden } = target;
   const changed = { error: '대상 창이 닫혔거나 다른 모니터로 이동했어요. 다시 확인해 주세요.' };
-  const action = hidden
-    ? '숨겨진 창 복원'
-    : minimized
-      ? '최소화된 창 복원'
-      : target.foreground
-        ? '전경 창 확인'
-        : '창 활성화';
+  const action = launched
+    ? '실행 후 전경 창 확인'
+    : hidden
+      ? '숨겨진 창 복원'
+      : minimized
+        ? '최소화된 창 복원'
+        : target.foreground
+          ? '전경 창 확인'
+          : '창 활성화';
   signal.throwIfAborted();
   if (windowAction !== 'minimize' && (hidden || minimized)) api.restore(root, minimized);
 
@@ -59,7 +97,13 @@ export async function prepareApp(
     if (attempt) await delay(60, undefined, { signal });
     signal.throwIfAborted();
     const current = api.inspect(root, bounds);
-    if (current?.pid !== pid || !current.onDisplay) return changed;
+    if (
+      current?.root !== root ||
+      current.pid !== pid ||
+      current.contentPid !== contentPid ||
+      (!launchOnly && !current.onDisplay)
+    )
+      return changed;
     // 최소화는 전경으로 가져오지 않고 같은 창이 실제로 숨겨졌는지만 확인한다.
     if (windowAction === 'minimize') {
       if (current.minimized || current.hidden)
@@ -78,7 +122,8 @@ export async function prepareApp(
         const window = api.inspect(handle, bounds, root);
         if (
           window?.pid === pid &&
-          window.onDisplay &&
+          window.contentPid === contentPid &&
+          (launchOnly || window.onDisplay) &&
           window.foreground &&
           !window.minimized &&
           !window.hidden
@@ -90,7 +135,12 @@ export async function prepareApp(
         await delay(180, undefined, { signal });
         if (!foreground(false)) return changed;
       }
-      if (windowAction === 'show')
+      if (newWindow)
+        return {
+          action: '새 창 전경 확인',
+          result: `${names[0]} 새 창이 맨 앞에 있는 걸 확인했어요.`,
+        };
+      if (windowAction === 'show' || windowAction === 'open')
         return { action, result: `${names[0]} 창이 맨 앞에 있는 걸 확인했어요.` };
       return { displayId: display.id, action, foreground };
     }
@@ -100,5 +150,9 @@ export async function prepareApp(
     }
   }
   if (windowAction === 'minimize') return { error: '창이 최소화됐는지 확인하지 못했어요.' };
+  if (newWindow || launched)
+    return {
+      question: `${names[0]} ${newWindow ? '새 창' : '창'}이 열렸는데 맨 앞으로 가져오지 못했어. 창을 선택한 뒤 알려 줄래?`,
+    };
   return { error: '창을 앞으로 가져오지 못했어요. 직접 창을 활성화한 뒤 다시 알려 주세요.' };
 }

@@ -10,6 +10,8 @@ import { repeatedClick, requiresApproval, type ScreenStep } from '../computerUse
 import { prepareApp, type ReadyApp } from '../computerUse/prepareApp.ts';
 import { screenFailure } from './liveResult.ts';
 import type { TaskAnalysis } from './types';
+import type { OpenMissingApp } from './appLauncher';
+import { appNames } from './appName.ts';
 
 const maxSteps = 5;
 
@@ -22,6 +24,7 @@ type ScreenRequest = {
   windowAction: TaskAnalysis['windowAction'];
   windowMove: TaskAnalysis['windowMove'];
   useForeground: boolean;
+  openMissing?: OpenMissingApp;
   originalRequest?: string;
   previousRequest?: string;
   previousSteps?: readonly ScreenStep[];
@@ -125,13 +128,15 @@ export function setupComputerUse(
       let app: ReadyApp | undefined;
       if (mode !== 'describe' && targetApp && targetAppName) {
         const prepared = await prepareApp(
-          [targetApp, targetAppName],
+          appNames(targetApp, targetAppName),
           signal,
           request.useForeground,
           windowAction,
+          request.openMissing,
         );
         if (signal.aborted) return { kind: 'cancelled' };
         if ('error' in prepared) return blocked('window', prepared.error);
+        if ('stopped' in prepared) return { kind: prepared.stopped };
         if ('question' in prepared) return { kind: 'ask', question: prepared.question };
         onProgress('running', `${targetApp} · ${prepared.action}`);
         if ('result' in prepared) return { kind: 'done', result: prepared.result };

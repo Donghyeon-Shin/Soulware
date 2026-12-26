@@ -32,6 +32,34 @@ export const executorLabels: Record<TaskExecutor, string> = {
   llm: 'LLM',
 };
 
+const activeStatuses: TaskStatus[] = [
+  'running',
+  'analyzing',
+  'awaitingApproval',
+  'queued',
+  'clarifying',
+];
+
+// 진행 중인 작업이 하나면 도구 이름을, 여러 개면 상태별 개수를 표시한다.
+export function taskActivity(tasks: readonly { status: TaskStatus; executor?: TaskExecutor }[]) {
+  const active = tasks.filter(
+    ({ status }) => status === 'pending' || activeStatuses.includes(status),
+  );
+  if (!active.length) return '진행 중인 작업 없음';
+  const states = active.map(({ status }) => (status === 'pending' ? 'analyzing' : status));
+  if (active.length === 1) {
+    const { executor } = active[0];
+    const label = taskStatusLabels[states[0]];
+    return executor ? `${executorLabels[executor]} ${label}` : label;
+  }
+  return activeStatuses
+    .flatMap((status) => {
+      const count = states.filter((state) => state === status).length;
+      return count ? [`${taskStatusLabels[status]} ${count}건`] : [];
+    })
+    .join(' · ');
+}
+
 export function taskLabel({
   status,
   changedBy,
@@ -40,6 +68,7 @@ export function taskLabel({
   webSearch,
   sourceTaskNumber,
   statusAnswer,
+  capabilityAnswer,
   result,
   error,
 }: TaskReport) {
@@ -73,12 +102,12 @@ export function taskLabel({
     if (status === 'failed') return `${label} 실행 실패 · ${error}`;
   }
   if (status === 'cancelled') return '분석 취소';
-  if (status === 'failed') return '분석 실패';
+  if (status === 'failed') return `Task Manager 분석 실패 · 실행 전${error ? ' · ' + error : ''}`;
   if (status === 'clarifying') return '확인 필요';
   if (analysis?.intent === 'cancel') return '취소 처리';
   if (statusAnswer) return `상태 확인 · ${statusAnswer}`;
   if (analysis?.intent === 'status') return '상태 확인';
-  if (analysis?.intent === 'capability') return '가능 여부 문의';
+  if (capabilityAnswer || analysis?.intent === 'capability') return '가능 여부 답변 · 실행 안 함';
 
   const selection = selectedExecutor ? `${executorLabels[selectedExecutor]} 선택` : '분석 완료';
   if (analysis?.intent === 'followUp') {

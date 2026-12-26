@@ -1,8 +1,25 @@
 import { randomUUID } from 'node:crypto';
-import { taskStatusLabels } from '../../app/lib/status/taskLabels.ts';
-import type { Task, TaskAnalysis, TaskStatus, TaskUpdate } from './types';
+import { executorLabels, taskStatusLabels } from '../../app/lib/status/taskLabels.ts';
+import type { Task, TaskAnalysis, TaskReport, TaskStatus, TaskUpdate } from './types';
 
 export const codexConcurrency = 2; // Codex 비동기 처리 가능 수 (조절 가능)
+
+// 실행기를 호출하지 않고 처리한 위임도 배포 모드에서 음성으로 답할 수 있게 한다.
+export function managerReport(task: Task): TaskReport {
+  const { id, number, status, changedBy, analysis, question, result, error } = task;
+  return {
+    id,
+    number,
+    status,
+    changedBy,
+    question,
+    error,
+    selectedExecutor: status === 'analyzed' ? (analysis?.executor ?? undefined) : undefined,
+    statusAnswer: status === 'completed' && analysis?.intent === 'status' ? result : undefined,
+    capabilityAnswer:
+      status === 'completed' && analysis?.intent === 'capability' ? result : undefined,
+  };
+}
 
 // 현재 상태에서 이동할 수 있는 다음 상태
 const transitions: Record<TaskStatus, TaskStatus[]> = {
@@ -66,6 +83,7 @@ export function createTaskManager(onStatusChange?: () => void) {
       status: 'pending',
     });
     tasks.set(task.id, task);
+    onStatusChange?.();
     return task;
   }
 
@@ -210,6 +228,7 @@ export function createTaskManager(onStatusChange?: () => void) {
         recent.find(
           (task) =>
             task.analysis?.executor ||
+            task.analysis?.intent === 'capability' ||
             task.status === 'clarifying' ||
             (!task.analysis && task.status === 'failed'),
         );
@@ -289,7 +308,13 @@ export function createTaskManager(onStatusChange?: () => void) {
   function applyIntent(current: Task, analysis: TaskAnalysis) {
     const { id } = current;
     const { intent, targetTaskNumber, question } = analysis;
-    if (intent === 'new' || intent === 'capability') return current;
+    if (intent === 'new') return current;
+    if (intent === 'capability') {
+      const answer = analysis.capabilityAnswer?.trim();
+      return answer
+        ? update(id, { status: 'completed', result: answer })
+        : update(id, { status: 'failed', error: '기능 문의에 대한 답변을 받지 못했어요.' });
+    }
     if (intent === 'unknown') {
       return update(id, {
         status: 'clarifying',
@@ -310,15 +335,23 @@ export function createTaskManager(onStatusChange?: () => void) {
       return update(id, { status: 'clarifying', question: '어떤 작업을 말하는 거야?' });
     }
     if (intent === 'status') {
+      const executor = target.executor ?? target.analysis?.executor;
+      // 분석 오류는 고정 안내 문구만 사용한다. 실행 중 나온 파일·화면 내용은 재전송하지 않는다.
+      let failure;
+      if (target.status === 'failed') {
+        failure = executor
+          ? executorLabels[executor]
+          : `요청 분석 단계에서 중단되어 실행 전 · ${target.error}`;
+      }
       return update(id, {
         status: 'completed',
         result: [
           `위임 #${target.number}`,
-          taskStatusLabels[target.status],
+          target.status === 'completed' && target.analysis?.intent === 'capability'
+            ? '가능 여부만 답변했고 실제 작업은 시작하지 않았어요.'
+            : taskStatusLabels[target.status],
           target.question,
-          target.status === 'failed' && !target.analysis
-            ? '요청 분석 단계에서 중단되어 실행 전'
-            : undefined,
+          failure,
         ]
           .filter(Boolean)
           .join(' · '),

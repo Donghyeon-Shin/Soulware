@@ -96,18 +96,22 @@ export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: s
           previous.changedBy?.number === task.number &&
           previous.changedBy.intent === 'cancel',
       );
-    const question = task.status === 'clarifying' ? task.question : undefined;
-    const failedAnalysis = task.status === 'failed' && !task.analysis;
-    const content = failedAnalysis
-      ? '요청 분석에 실패해서 작업을 시작하지 못했어. 화면이나 앱을 조작하지 않았어.'
-      : cancelled
-        ? '작업 취소 완료'
-        : (question ?? task.statusAnswer);
-    if (!content) return;
+    function notify(kind: string, content: string, questionId?: string) {
+      const label = `작업 위임 #${task.number} · ${kind} 전달`;
+      append({ delegationId, content, label, questionId });
+    }
 
-    const kind = cancelled ? '취소 안내' : question ? '확인 질문' : '상태 안내';
-    const label = `작업 위임 #${task.number} · ${kind} 전달`;
-    append({ delegationId, content, label, questionId: question ? task.id : undefined });
+    if (task.status === 'failed' && task.error) {
+      notify('분석 실패 안내', `요청 분석 실패 · 실행 전\n${task.error}`);
+    } else if (task.status === 'clarifying' && task.question) {
+      notify('확인 질문', task.question, task.id);
+    } else if (cancelled) {
+      notify('취소 안내', '작업 취소 완료');
+    } else if (task.capabilityAnswer) {
+      notify('가능 여부 답변', `가능 여부 답변 · 실행 안 함\n${task.capabilityAnswer}`);
+    } else if (task.statusAnswer) {
+      notify('상태 안내', task.statusAnswer);
+    }
   }
 
   function append({ details, ...feedback }: Feedback) {

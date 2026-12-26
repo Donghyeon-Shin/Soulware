@@ -2,13 +2,15 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { countTokens } from 'gpt-tokenizer/encoding/o200k_base';
+import { APIConnectionError, APIConnectionTimeoutError } from 'openai';
 import { createLiveTaskFeedback } from '../app/lib/liveTaskFeedback.ts';
 import { getTaskPose } from '../app/lib/status/avatar.ts';
-import { taskLabel } from '../app/lib/status/taskLabels.ts';
+import { taskActivity, taskLabel } from '../app/lib/status/taskLabels.ts';
 import { getTaskContext, isTaskContext } from '../app/lib/transcript.ts';
+import { isAlwaysAllowed, setAlwaysAllow } from '../src/approval/settings.ts';
 import { analyzeTask } from '../src/task/analyze.ts';
 import { codexReport, startCodexTask } from '../src/task/codex.ts';
-import { createTaskManager } from '../src/task/index.ts';
+import { createTaskManager, managerReport } from '../src/task/index.ts';
 import { llmReport, startLlmTask } from '../src/task/llm.ts';
 import { startOrchestrator } from '../src/task/orchestrator.ts';
 
@@ -17,6 +19,7 @@ const plan = { executor: 'codex', instruction: '다운로드 폴더에서 PDF �
 // 실제 결제 없이 Responses API 호출 인자와 처리 결과를 확인한다.
 const correction = {
   intent: 'correct',
+  capabilityAnswer: null,
   executor: 'llm',
   webSearch: false,
   screenMode: null,
@@ -33,6 +36,7 @@ const correction = {
 const response = (analysis) => ({
   status: 'completed',
   output_text: JSON.stringify({
+    capabilityAnswer: null,
     webSearch: false,
     screenMode: null,
     targetApp: null,
@@ -69,6 +73,7 @@ test('한 번의 분석으로 도구를 선택하고 정정이 들어오면 바�
       calls++;
       const { schema } = body.text.format;
       assert.ok(schema.required.includes('executor'));
+      assert.ok(schema.required.includes('capabilityAnswer'));
       assert.ok(schema.required.includes('workingDirectory'));
       assert.ok(schema.required.includes('webSearch'));
       assert.ok(schema.required.includes('screenMode'));
@@ -115,28 +120,115 @@ test('화면 안내, 읽기 전용 탐색과 승인 조작을 구분하고 지�
       response({
         ...correction,
         intent: screenMode ? 'new' : 'capability',
+        capabilityAnswer: screenMode ? null : '화면에 보이는 버튼을 클릭할 수 있어.',
         executor: screenMode ? 'computerUse' : null,
         targetTaskNumber: null,
         summary: request,
         screenMode,
       });
     const result = await analyzeTask({ responses: { create } }, manager, task.id, signal);
-    assert.equal(result.status, 'analyzed');
+    assert.equal(result.status, screenMode ? 'analyzed' : 'completed');
     assert.equal(result.analysis.screenMode, screenMode);
     assert.equal(result.executor, undefined);
     if (!screenMode) assert.equal(manager.startExecution(task.id, signal), undefined);
   }
 });
 
-test('사용자가 명시한 앱의 창 복원과 앱 안에서 할 작업, 현재 화면 설명을 구분한다', async () => {
+test('가능 여부는 한 번의 분석으로 답하고, 이어지는 상태 확인과 한 턴 실행 요청을 구분한다', async (t) => {
+  const manager = createTaskManager();
+  const signal = new AbortController().signal;
+  const { feedback, sent, logs } = mockFeedback();
+  const first = manager.create('ask', '여기서 혹시 네가 플레이를 대신해줄 수 있을까');
+  feedback.trackTask(first.id, first.delegationId);
+  const answer = '한 턴 조작은 시도해 볼 수 있어. 계속 자동으로 플레이할 수는 없어.';
+  const create = t.mock.fn(() =>
+    response({
+      ...correction,
+      intent: 'capability',
+      executor: null,
+      targetTaskNumber: null,
+      summary: '대신 플레이가 가능한지 묻는다.',
+      capabilityAnswer: answer,
+    }),
+  );
+  const task = await analyzeTask({ responses: { create } }, manager, first.id, signal);
+  assert.equal(task.status, 'completed');
+  assert.equal(task.result, answer);
+  assert.equal(startOrchestrator(manager, task, { signal }), undefined);
+  const report = managerReport(task);
+  assert.equal(report.analysis, undefined);
+  assert.equal(report.selectedExecutor, undefined);
+  assert.equal(report.capabilityAnswer, answer);
+  assert.match(taskLabel(report), /가능 여부 답변 · 실행 안 함/);
+  feedback.send(first.delegationId, [report]);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].type, 'session.commentary.append');
+  assert.equal(sent[0].delegation_id, first.delegationId);
+  assert.equal(sent[0].content, `가능 여부 답변 · 실행 안 함\n${answer}`);
+  feedback.handle({
+    type: 'session.commentary.appended',
+    client_event_id: sent[0].event_id,
+    start_ms: 1,
+  });
+  assert.match(logs[0], /가능 여부 답변 전달/);
+  assert.equal(feedback.latestQuestion(), undefined);
+  const check = manager.create('check', '지금 하고 있는 거야?');
+  const status = await analyzeTask({ responses: { create } }, manager, check.id, signal);
+  assert.equal(create.mock.callCount(), 1);
+  assert.match(managerReport(status).statusAnswer, /위임 #1.*실제 작업은 시작하지 않았어요/);
+  assert.equal(taskActivity(manager.list()), '진행 중인 작업 없음');
+  const play = manager.create('play', '여기 있는 1턴 한 번 네가 플레이해주라고');
+  const action = () =>
+    response({
+      ...correction,
+      intent: 'new',
+      executor: 'computerUse',
+      screenMode: 'actions',
+      targetTaskNumber: null,
+      summary: '현재 화면에서 한 턴 플레이',
+    });
+  const ready = await analyzeTask({ responses: { create: action } }, manager, play.id, signal);
+  assert.equal(managerReport(ready).selectedExecutor, 'computerUse');
+  assert.equal(ready.analysis.targetApp, null);
+  assert.equal(ready.analysis.screenMode, 'actions');
+});
+
+test('타이머 옆의 활동 표시와 아바타가 실제 작업 상태를 따라간다', () => {
+  const manager = createTaskManager();
+  const first = manager.create('first', '파일 확인');
+  assert.equal(taskActivity(manager.list()), '요청 분석 중');
+  assert.equal(getTaskPose(manager.list()), 'thinking');
+  manager.update(first.id, { status: 'analyzing' });
+  manager.update(first.id, { status: 'running', ...plan });
+  assert.equal(taskActivity(manager.list()), 'Codex 실행 중');
+  const second = manager.create('second', '요약해 줘');
+  assert.equal(taskActivity(manager.list()), '실행 중 1건 · 요청 분석 중 1건');
+  assert.equal(getTaskPose(manager.list()), 'focus');
+  manager.update(first.id, { status: 'awaitingApproval', ...plan });
+  manager.update(second.id, { status: 'cancelled' });
+  assert.equal(taskActivity(manager.list()), 'Codex 승인 대기 중');
+  assert.equal(getTaskPose(manager.list()), 'idle');
+  manager.update(first.id, { status: 'cancelled' });
+  assert.equal(taskActivity(manager.list()), '진행 중인 작업 없음');
+  assert.equal(
+    taskActivity([{ status: 'queued' }, { status: 'clarifying' }]),
+    '실행 대기 중 1건 · 추가 확인 대기 중 1건',
+  );
+});
+
+test('앱 실행과 사이트 열기는 Codex로, 창 조작과 화면 확인은 Computer Use로 구분한다', async () => {
   const manager = createTaskManager();
   const signal = new AbortController().signal;
   for (const [request, screenMode, targetApp, targetAppName, windowAction, windowMove = null] of [
     ['메모장 앞으로 가져와', 'navigate', '메모장', 'Notepad', 'show'],
-    ['카톡 열어 줘', 'navigate', '카톡', 'KakaoTalk', 'show'],
+    ['카톡 열어 줘', null, '카톡', 'KakaoTalk', 'open'],
+    ['크롬 새 창 하나 열고 맨 앞에 띄워 줘', null, '크롬', 'Google Chrome', 'newWindow'],
+    ['크롬 새 창에서 유튜브 열어 줘', null, null, null, null],
+    ['메모장에서 글을 입력해 줘', 'actions', '메모장', 'Notepad', 'prepare'],
+    ['슬더스 2 실행해 줘', null, '슬더스 2', 'Slay the Spire 2', 'open'],
     ['메모장 좀 숨겨 줘', 'navigate', '메모장', 'Notepad', 'minimize'],
     ['메모장 창 오른쪽으로 옮겨 줘', 'actions', '메모장', 'Notepad', null, 'right'],
-    ['카톡에서 친구 목록 봐 줘', 'navigate', '카톡', 'KakaoTalk', null],
+    ['카톡에서 친구 목록 봐 줘', 'navigate', '카톡', 'KakaoTalk', 'prepare'],
     ['VS Code에서 검색어를 입력해 줘', 'actions', 'VS Code', 'Visual Studio Code', null],
     ['지금 화면에 메모장 보여?', 'describe', null, null, null],
     ['현재 창에서 아래로 내려 줘', 'navigate', null, null, null],
@@ -146,7 +238,7 @@ test('사용자가 명시한 앱의 창 복원과 앱 안에서 할 작업, 현�
       response({
         ...correction,
         intent: 'new',
-        executor: 'computerUse',
+        executor: screenMode ? 'computerUse' : 'codex',
         targetTaskNumber: null,
         summary: request,
         screenMode,
@@ -156,6 +248,8 @@ test('사용자가 명시한 앱의 창 복원과 앱 안에서 할 작업, 현�
         windowMove,
       });
     const { analysis } = await analyzeTask({ responses: { create } }, manager, task.id, signal);
+    assert.equal(analysis.executor, screenMode ? 'computerUse' : 'codex');
+    assert.equal(analysis.screenMode, screenMode);
     assert.equal(analysis.targetApp, targetApp);
     assert.equal(analysis.targetAppName, targetAppName);
     assert.equal(analysis.windowAction, windowAction);
@@ -166,7 +260,7 @@ test('사용자가 명시한 앱의 창 복원과 앱 안에서 할 작업, 현�
 test('화면 설명, 잘못된 앱 이름, AI가 추측한 앱으로는 창을 전환하지 않는다', async () => {
   const manager = createTaskManager();
   const signal = new AbortController().signal;
-  const request = '메모장 열어 줘';
+  const request = '메모장 앞으로 가져와 줘';
   const app = {
     ...correction,
     intent: 'new',
@@ -190,7 +284,14 @@ test('화면 설명, 잘못된 앱 이름, AI가 추측한 앱으로는 창을 �
     { screenMode: 'describe', windowAction: null },
     { screenMode: 'actions' },
     { screenMode: null, executor: 'codex', windowAction: null },
+    { screenMode: null, executor: 'codex', windowAction: 'prepare' },
+    { screenMode: null, executor: 'codex', windowAction: 'open', targetApp: 'Chrome' },
+    { screenMode: null, executor: 'codex', windowAction: 'open', targetAppName: 'notepad.exe' },
     { windowAction: 'false' },
+    { windowAction: 'open' },
+    { windowAction: 'newWindow' },
+    { windowAction: 'open', screenMode: 'actions' },
+    { windowAction: 'prepare', screenMode: 'actions', windowMove: 'right' },
     { windowMove: 'right' },
     { windowMove: 'diagonal', screenMode: 'actions', windowAction: null },
   ]) {
@@ -219,7 +320,7 @@ test('대상을 생략한 재시도는 원래 앱을 복원하고 후속 작업�
       });
     return analyzeTask({ responses: { create } }, manager, task.id, signal);
   };
-  const first = await analyze('메모장 켜 줘', {
+  const first = await analyze('메모장 앞으로 가져와 줘', {
     intent: 'new',
     targetTaskNumber: null,
     windowAction: 'show',
@@ -342,6 +443,7 @@ function decide(
   manager.update(task.id, { status: 'analyzing' });
   return manager.applyAnalysis(task.id, {
     intent,
+    capabilityAnswer: intent === 'capability' ? '지원하는 기능이에요.' : null,
     answerTo,
     targetTaskNumber,
     executor: ['new', 'correct', 'clarify', 'followUp'].includes(intent) ? 'codex' : null,
@@ -1096,6 +1198,35 @@ test('LLM의 빈 답변, 불완전한 출력, 요청 오류는 원문을 노출�
   assert.match(reports.at(-1).error, /사용 한도/);
 });
 
+test('항상 허용은 Codex 승인마다 적용하고 끄면 같은 작업의 다음 요청부터 다시 묻는다', async (t) => {
+  assert.equal(isAlwaysAllowed(), false);
+  t.after(() => setAlwaysAllow(false));
+  const { manager, options, reports } = codexSession();
+  const task = decide(manager, '자료 정리', 'new', null);
+  const ask = t.mock.fn(async () => 'decline');
+  const decisions = [];
+  const run = async (_, input, signal) => {
+    for (const kind of ['command', 'files', 'network', 'permissions']) {
+      decisions.push(await input.askApproval({ kind, details: '작업' }, signal));
+    }
+    setAlwaysAllow(false);
+    return codexResponse(
+      await input.askApproval({ kind: 'command', details: '다음 명령' }, signal),
+    );
+  };
+  setAlwaysAllow(true);
+  startCodexTask(manager, task, options, run, ask);
+  await new Promise(setImmediate);
+  assert.deepEqual(decisions, ['accept', 'accept', 'accept', 'accept']);
+  assert.equal(ask.mock.callCount(), 1);
+  assert.equal(ask.mock.calls[0].arguments[0].details, '다음 명령');
+  assert.deepEqual(
+    reports.map(({ status }) => status),
+    ['awaitingApproval', 'running', 'completed'],
+  );
+  assert.equal(manager.get(task.id).result, 'decline');
+});
+
 test('승인 대기 두 건은 각각 실행 자리를 유지하고 자기 창의 응답만 받는다', async (t) => {
   const { manager, options, reports } = codexSession();
   const approvals = [Promise.withResolvers(), Promise.withResolvers()];
@@ -1419,7 +1550,7 @@ test('분석 실패 후 상태를 물어본 다음 재시도하면 원래 요청
   for (const reference of [1, 2, null]) {
     const manager = createTaskManager();
     const signal = new AbortController().signal;
-    const first = manager.create('first', '크롬 새 창을 열고 달을 검색해 줘');
+    const first = manager.create('first', '지금 크롬 창의 검색창에 달을 입력해 줘');
     const failed = await analyzeTask(
       { responses: { create: () => response({}) } },
       manager,
@@ -1429,8 +1560,8 @@ test('분석 실패 후 상태를 물어본 다음 재시도하면 원래 요청
     assert.equal(failed.status, 'failed');
     assert.equal(failed.analysis, undefined);
     const { feedback, sent } = mockFeedback();
-    feedback.send('first', [failed]);
-    assert.match(sent[0].content, /분석에 실패.*시작하지 못/);
+    feedback.send('first', [managerReport(failed)]);
+    assert.equal(sent[0].content, `요청 분석 실패 · 실행 전\n${failed.error}`);
     const check = manager.create('check', '하고 있는 거야');
     const status = await analyzeTask(null, manager, check.id, signal);
     assert.equal(status.analysis.targetTaskNumber, first.number);
@@ -1657,7 +1788,7 @@ test('분석에 실패한 직후 상태를 물으면 이전 작업의 결과로 
   manager.startAnalysis(task.id, new AbortController().signal);
   manager.update(task.id, { status: 'failed', error: '분석 실패' });
   const status = decide(manager, '다 됐어?', 'status', null);
-  assert.equal(status.result, '위임 #2 · 실패 · 요청 분석 단계에서 중단되어 실행 전');
+  assert.equal(status.result, '위임 #2 · 실패 · 요청 분석 단계에서 중단되어 실행 전 · 분석 실패');
 });
 
 test('계산기 생성이 실패한 뒤 반복해서 물어도 이전 상태 조회를 대상으로 삼지 않는다', async () => {
@@ -1668,10 +1799,10 @@ test('계산기 생성이 실패한 뒤 반복해서 물어도 이전 상태 조
   for (const text of ['지금 작업 중이야?', '아직 작업하고 있어?', '작업 진행 상황은?']) {
     const request = manager.create(text, text);
     const status = await analyzeTask(null, manager, request.id, new AbortController().signal);
-    assert.equal(status.result, '위임 #1 · 실패');
+    assert.equal(status.result, '위임 #1 · 실패 · Codex');
     assert.equal(
       taskLabel({ ...status, statusAnswer: status.result }),
-      '상태 확인 · 위임 #1 · 실패',
+      '상태 확인 · 위임 #1 · 실패 · Codex',
     );
   }
 });
@@ -2229,6 +2360,52 @@ test('짧은 답을 원래 요청 및 확인 질문과 함께 분석하고 실�
   assert.deepEqual(manager.get(first.id).changedBy, { number: 2, intent: 'clarify' });
 });
 
+test('직전 확인 질문에서 확정한 게임 이름으로 원래 실행 요청을 이어간다', async () => {
+  const manager = createTaskManager();
+  const first = decide(
+    manager,
+    '혹시 쉐이더스 투라는 게임 있는데 그거 게임 실행해 줄 수 있어',
+    'unknown',
+    null,
+    '혹시 슬더스 2, 그러니까 슬레이 더 스파이어 2 말하는 거야? 아니면 다른 게임이야?',
+  );
+  const signal = new AbortController().signal;
+  const clarification = {
+    ...correction,
+    intent: 'clarify',
+    executor: 'codex',
+    targetTaskNumber: first.number,
+    answerTo: first.number,
+    summary: '슬더스 2 실행',
+    targetApp: '슬더스 2',
+    targetAppName: 'Slay the Spire 2',
+    windowAction: 'open',
+  };
+  async function reply(text, change, questionId) {
+    const task = manager.create(crypto.randomUUID(), text);
+    const create = () => response({ ...clarification, ...change });
+    return analyzeTask({ responses: { create } }, manager, task.id, signal, questionId);
+  }
+  for (const [text, change, id] of [
+    ['맞아', {}, undefined],
+    ['맞아', { answerTo: null }, first.id],
+    ['아니 그거 말고', {}, first.id],
+    ['맞아', { targetApp: '크롬', targetAppName: 'Google Chrome' }, first.id],
+    ['맞아', { targetAppName: 'Slay the Spire 1' }, first.id],
+  ]) {
+    const rejected = await reply(text, change, id);
+    assert.equal(rejected.status, 'failed');
+    assert.equal(manager.get(first.id), first);
+  }
+  const confirmed = await reply('맞아, 맞아', {}, first.id);
+  assert.equal(confirmed.status, 'analyzed');
+  assert.equal(confirmed.analysis.targetAppName, 'Slay the Spire 2');
+  assert.equal(confirmed.analysis.executor, 'codex');
+  assert.equal(confirmed.executor, undefined);
+  assert.equal(manager.get(first.id).status, 'cancelled');
+  assert.equal((await reply('응', {}, first.id)).status, 'failed');
+});
+
 test('새 요청은 질문을 유지하고 취소 대상에 대한 답변은 질문과 대상만 처리한다', () => {
   const manager = createTaskManager();
   const first = decide(manager, '파일 찾기', 'new', null);
@@ -2257,23 +2434,69 @@ test('다시 물어본 뒤 앞선 질문에 대한 늦은 답변으로 다른 �
   assert.equal(manager.get(next.id), next);
 });
 
-test('분석 실패와 잘못된 응답은 실행으로 이어지지 않고 오류 원문을 남기지 않는다', async () => {
-  const manager = createTaskManager();
+test('분석 실패 원인을 로그·음성·상태 조회에 남기되 실행하지 않고 응답 원문을 노출하지 않는다', async () => {
   const signal = new AbortController().signal;
+  const screen = {
+    ...correction,
+    intent: 'new',
+    targetTaskNumber: null,
+    executor: 'computerUse',
+    screenMode: 'actions',
+  };
   const replies = [
-    () => response(correction),
-    () => ({ status: 'incomplete', output_text: '' }),
-    () => ({ status: 'completed', output_text: 'not JSON' }),
-    () => {
-      throw Object.assign(new Error('sensitive'), { status: 429 });
-    },
+    [response(correction), /이전 작업/],
+    [
+      response({ ...screen, targetApp: '슬더스 2', targetAppName: 'Slay the Spire 2' }),
+      /앱 이름을 요청/,
+    ],
+    [response({ ...screen, screenMode: null }), /조작 모드/],
+    [response({ ...screen, answerTo: 7 }), /확인 질문/],
+    [
+      response({ ...correction, intent: 'capability', executor: null, targetTaskNumber: null }),
+      /지원 범위/,
+    ],
+    [{ status: 'incomplete', output_text: '' }, /중단/],
+    [{ status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } }, /길이 제한/],
+    [{ status: 'incomplete', incomplete_details: { reason: 'content_filter' } }, /콘텐츠 필터/],
+    [{ status: 'completed', output_text: '' }, /비어/],
+    [
+      {
+        status: 'completed',
+        output: [{ type: 'message', content: [{ type: 'refusal', refusal: 'sensitive' }] }],
+      },
+      /거절/,
+    ],
+    [{ status: 'completed', output_text: 'sensitive' }, /JSON/],
+    [new APIConnectionTimeoutError({ message: 'sensitive' }), /시간이 초과/],
+    [new APIConnectionError({ message: 'sensitive' }), /연결하지 못/],
+    [Object.assign(new Error('sensitive'), { status: 429 }), /사용량/],
   ];
-  for (const [index, create] of replies.entries()) {
-    const task = manager.create(String(index), '조회');
+  for (const [reply, reason] of replies) {
+    const manager = createTaskManager();
+    const task = manager.create('play', '여기 있는 1턴 한 번 네가 플레이해주라고');
+    const create = () => {
+      if (reply instanceof Error) throw reply;
+      return reply;
+    };
     const result = await analyzeTask({ responses: { create } }, manager, task.id, signal);
     assert.equal(result.status, 'failed');
+    assert.match(result.error, reason);
     assert.doesNotMatch(result.error, /sensitive/);
     assert.equal(result.analysis, undefined);
+    assert.equal(startOrchestrator(manager, result, { signal }), undefined);
+    const report = managerReport(result);
+    assert.equal(report.selectedExecutor, undefined);
+    assert.match(taskLabel(report), /Task Manager 분석 실패 · 실행 전/);
+    assert.match(taskLabel(report), reason);
+    const { feedback, sent } = mockFeedback();
+    feedback.trackTask(task.id, task.delegationId);
+    feedback.send(task.delegationId, [report]);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].content, `요청 분석 실패 · 실행 전\n${result.error}`);
+    const check = manager.create('check', '지금 하고 있는 거야?');
+    const status = await analyzeTask(null, manager, check.id, signal);
+    assert.match(managerReport(status).statusAnswer, reason);
+    assert.equal(taskActivity(manager.list()), '진행 중인 작업 없음');
   }
 });
 
@@ -2324,7 +2547,7 @@ test('위임 시각으로 자막을 나눠 늦은 조각은 합치고 뒤이은 
   assert.equal(getTaskContext(overlap, -1, 600).originalRequest, '다운로드 폴더 봐 줘');
 });
 
-test('새 창 조건과 검색어가 세 자막으로 나뉘어도 같은 위임의 원문과 앱 검증에 사용한다', async () => {
+test('새 창 조건과 검색어가 세 자막으로 나뉘어도 한 번의 Codex 위임에 함께 남긴다', async () => {
   const parts = [
     part('나', '메모장 옮겨 줘', 0),
     part('AI', '창을 오른쪽으로 옮겼어.', 1300),
@@ -2352,11 +2575,8 @@ test('새 창 조건과 검색어가 세 자막으로 나뉘어도 같은 위임
       ...correction,
       intent: 'new',
       targetTaskNumber: null,
-      executor: 'computerUse',
-      screenMode: 'actions',
+      executor: 'codex',
       summary: '크롬 새 창을 열고 이세계 아이돌을 검색해 결과를 표시한다.',
-      targetApp: '크롬',
-      targetAppName: 'Google Chrome',
     });
   const result = await analyzeTask(
     { responses: { create } },
@@ -2365,8 +2585,11 @@ test('새 창 조건과 검색어가 세 자막으로 나뉘어도 같은 위임
     new AbortController().signal,
   );
   assert.equal(result.status, 'analyzed');
+  assert.equal(result.analysis.executor, 'codex');
+  assert.equal(result.analysis.screenMode, null);
   assert.equal(result.analysis.windowAction, null);
-  assert.equal(result.analysis.targetApp, '크롬');
+  assert.equal(result.analysis.targetApp, null);
+  assert.match(result.analysis.summary, /크롬 새 창.*이세계 아이돌/);
 });
 
 test('사용자 자막이 없으면 AI 응답이나 이전 요청을 원문으로 쓰지 않는다', () => {

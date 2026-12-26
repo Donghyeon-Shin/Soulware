@@ -4,6 +4,7 @@ import { setImmediate as flush } from 'node:timers/promises';
 import { taskLabel } from '../app/lib/status/taskLabels.ts';
 import { analyzeTask } from '../src/task/analyze.ts';
 import { createTaskManager } from '../src/task/index.ts';
+import { createAppLauncher } from '../src/task/appLauncher.ts';
 import { startOrchestrator } from '../src/task/orchestrator.ts';
 
 // 두 픽셀짜리 화면과 가상 입력으로 Main의 위임부터 재확인까지 검증한다.
@@ -42,6 +43,7 @@ mock.module('../src/computerUse/windowsApp.ts', {
   namedExports: { createWindowsApp: () => windows },
 });
 const { setupComputerUse } = await import('../src/task/computerUse.ts');
+const { prepareApp } = await import('../src/computerUse/prepareApp.ts');
 const frame = (id) => ({
   id,
   width: 2,
@@ -108,9 +110,14 @@ function setup(t, ...responses) {
     return promise;
   };
   const screen = setupComputerUse({ responses: { create } }, capture, inputs, ask, () => false);
+  const launch = t.mock.fn(async () => ({ status: 'failed' }));
+  const approve = t.mock.fn(async () => 'decline');
+  const prepareLaunch = createAppLauncher('test', launch, approve);
   function execute(task) {
     return startOrchestrator(manager, task, {
       computerUse: screen,
+      prepareApp,
+      prepareLaunch,
       signal: session.signal,
       onUpdate: (report) => reports.push(report),
     }).report;
@@ -144,7 +151,20 @@ function setup(t, ...responses) {
     session.abort();
     assert.equal(escape, undefined);
   });
-  return { start, execute, manager, session, create, inputs, capture, reports, approvals, screen };
+  return {
+    start,
+    execute,
+    manager,
+    session,
+    create,
+    inputs,
+    capture,
+    reports,
+    approvals,
+    screen,
+    launch,
+    approve,
+  };
 }
 
 const winTest = process.platform === 'win32' ? test : test.skip;
@@ -380,6 +400,175 @@ winTest('창 안의 드래그는 창이 움직였어도 화면으로 목표를 �
   assert.equal(create.mock.callCount(), 2);
   assert.match(JSON.stringify(create.mock.calls[1].arguments[0].input), /18px/);
   assert.equal(reports.at(-1).result, '항목 순서 변경 확인');
+});
+
+function launchScenario(t, ...responses) {
+  const target = openWindow(t);
+  const scenario = setup(t, ...responses);
+  let running = false;
+  windows.find.mock.mockImplementation(() => ({ running, windows: running ? [target] : [] }));
+  scenario.launch.mock.mockImplementation(async (_, task, signal) => {
+    const request = { kind: 'command', details: 'private-command' };
+    if ((await task.askApproval(request, signal)) !== 'accept') return { status: 'cancelled' };
+    running = true;
+    // 게임은 이미 떴지만 Codex가 아직 답변을 생성 중인 경우
+    await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+    return { status: 'cancelled' };
+  });
+  return scenario;
+}
+
+winTest('게임은 Codex로 한 번만 실행하고 최종 답변보다 먼저 뜬 실제 창으로 완료한다', async (t) => {
+  const { start, launch, approve, reports, capture, create, screen } = launchScenario(t);
+  approve.mock.mockImplementationOnce(async () => 'accept');
+  const task = start(null, {
+    executor: 'codex',
+    targetApp: '별 여행 2',
+    targetAppName: 'Star Journey 2',
+    windowAction: 'open',
+    summary: '별 여행 2 켜 줘',
+  });
+  assert.equal(screen.busy(), false);
+  await t.waitFor(() => assert.equal(reports.at(-1)?.status, 'completed'));
+  assert.equal(launch.mock.callCount(), 1);
+  assert.match(launch.mock.calls[0].arguments[1].instruction, /Star Journey 2/);
+  assert.equal(launch.mock.calls[0].arguments[2].aborted, true);
+  assert.equal(approve.mock.callCount(), 1);
+  assert.equal(approve.mock.calls[0].arguments[0].taskNumber, task.number);
+  assert.equal(capture.captureForTask.mock.callCount() + create.mock.callCount(), 0);
+  assert.ok(reports.every((r) => r.id === task.id && r.selectedExecutor === 'codex'));
+  assert.deepEqual(
+    reports.map((r) => r.status),
+    ['awaitingApproval', 'running', 'completed'],
+  );
+  assert.match(reports.at(-1).liveResult.content, /별 여행 2 창/);
+  assert.doesNotMatch(JSON.stringify(reports), /private-command/);
+});
+
+const newBrowser = {
+  executor: 'codex',
+  targetApp: '크롬',
+  targetAppName: 'Google Chrome',
+  windowAction: 'newWindow',
+  summary: '크롬 새 창을 하나 열고 맨 앞에 띄워 줘',
+};
+
+winTest(
+  '다른 모니터에서도 같은 프로세스의 세 번째 창이 전경에 뜨면 새 창 열기를 완료한다',
+  async (t) => {
+    const added = openWindow(t, { onDisplay: false });
+    const existing = [
+      { ...added, root: 1 },
+      { ...added, root: 2, foreground: false },
+    ];
+    const { start, launch, approve, reports, create, capture } = setup(t);
+    let list = existing;
+    windows.find.mock.mockImplementation(() => ({ running: true, windows: list }));
+    approve.mock.mockImplementationOnce(async () => 'accept');
+    launch.mock.mockImplementationOnce(async (_, task, signal) => {
+      const choice = await task.askApproval({ kind: 'command', details: 'open' }, signal);
+      if (choice === 'accept') list = [...existing, added];
+      return { status: 'completed', text: '실행 요청' };
+    });
+    start(null, newBrowser);
+    await t.waitFor(() => assert.equal(reports.at(-1)?.status, 'completed'));
+    assert.equal(approve.mock.callCount(), 1);
+    assert.equal(launch.mock.callCount(), 1);
+    assert.match(launch.mock.calls[0].arguments[1].instruction, /독립된 새 창/);
+    assert.equal(windows.inspect.mock.calls.at(-1).arguments[0], added.root);
+    assert.match(reports.at(-1).result, /새 창/);
+    assert.equal(create.mock.callCount() + capture.captureForTask.mock.callCount(), 0);
+  },
+);
+
+winTest('기존 창만 보이면 Codex가 새 창을 열었다고 답해도 성공하지 않는다', async (t) => {
+  openWindow(t);
+  const { start, launch, reports } = setup(t);
+  launch.mock.mockImplementationOnce(async () => ({ status: 'completed', text: '열었어' }));
+  start(null, newBrowser);
+  await flush();
+  assert.equal(reports.at(-1).status, 'failed');
+  assert.equal(windows.activate.mock.callCount() + windows.restore.mock.callCount(), 0);
+});
+
+winTest('새 창이 여러 개 생겨 어느 창인지 확인한 뒤에는 추가 창을 만들지 않는다', async (t) => {
+  const target = openWindow(t);
+  const { start, launch, reports } = setup(t);
+  const old = { ...target, root: 1, foreground: false };
+  windows.find.mock.mockImplementationOnce(() => ({ running: true, windows: [old] }));
+  windows.find.mock.mockImplementation(() => ({
+    running: true,
+    windows: [old, target, { ...old, root: 8 }],
+  }));
+  launch.mock.mockImplementationOnce(async () => ({ status: 'completed' }));
+  const first = start(null, newBrowser);
+  await flush();
+  assert.equal(reports.at(-1).status, 'clarifying');
+  start(null, {
+    ...newBrowser,
+    intent: 'clarify',
+    targetTaskNumber: first.number,
+    answerTo: first.number,
+  });
+  await flush();
+  assert.equal(reports.at(-1).status, 'completed');
+  assert.equal(launch.mock.callCount(), 1);
+});
+
+winTest('준비용 앱 열기는 한 번 승인한 후 원래 목표를 새 화면으로 이어간다', async (t) => {
+  const { start, approve, launch, reports, capture, create } = launchScenario(
+    t,
+    review('completed', '첫 줄 확인'),
+  );
+  approve.mock.mockImplementationOnce(async () => 'accept');
+  const goal = '메모장에서 첫 줄을 읽어 줘';
+  const task = start('navigate', { ...namedApp, windowAction: 'prepare', summary: goal });
+  await t.waitFor(() => assert.equal(reports.at(-1)?.status, 'completed'));
+  assert.equal(approve.mock.callCount(), 1);
+  assert.equal(launch.mock.callCount(), 1);
+  assert.doesNotMatch(launch.mock.calls[0].arguments[1].instruction, /첫 줄/);
+  assert.equal(reports.filter((report) => report.status === 'awaitingApproval').length, 1);
+  assert.ok(reports.every((report) => report.id === task.id));
+  assert.equal(create.mock.calls[0].arguments[0].input[0].content[0].text, goal);
+  assert.equal(capture.captureForTask.mock.callCount(), 1);
+  assert.equal(reports.at(-1).result, '첫 줄 확인');
+});
+
+winTest('준비 승인 거절과 기존 창 조작에서는 새 실행이나 화면 전송이 없다', async (t) => {
+  const { start, approve, launch, reports, capture } = launchScenario(t);
+  start('navigate', { ...namedApp, windowAction: 'prepare' });
+  await flush();
+  assert.equal(reports.at(-1).status, 'cancelled');
+  for (const windowAction of ['show', 'minimize', null]) {
+    start('navigate', { ...namedApp, windowAction });
+    await flush();
+    assert.equal(reports.at(-1).status, 'failed');
+  }
+  assert.equal(launch.mock.callCount(), 1);
+  assert.equal(approve.mock.callCount(), 1);
+  assert.equal(capture.captureForTask.mock.callCount(), 0);
+});
+
+winTest('앱이 이미 실행 중이면 Codex 호출 없이 기존 창만 확인한다', async (t) => {
+  const target = openWindow(t);
+  const { start, launch, reports } = setup(t);
+  const open = { ...namedApp, executor: 'codex', windowAction: 'open', summary: '메모장 켜 줘' };
+  start(null, open);
+  await flush();
+  assert.equal(reports.at(-1).status, 'completed');
+  windows.find.mock.mockImplementationOnce(() => ({
+    running: true,
+    windows: [{ ...target, root: 8, foreground: false }, target],
+  }));
+  start(null, open);
+  await flush();
+  assert.equal(reports.at(-1).status, 'completed');
+  assert.equal(windows.activate.mock.callCount(), 0);
+  windows.find.mock.mockImplementationOnce(() => ({ running: true, windows: [] }));
+  start(null, open);
+  await flush();
+  assert.match(reports.at(-1).error, /트레이/);
+  assert.equal(launch.mock.callCount(), 0);
 });
 
 winTest('가려진 앱을 활성화하고 원래 모니터의 새 캡처로 같은 위임의 탐색을 이어간다', async (t) => {

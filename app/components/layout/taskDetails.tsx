@@ -3,7 +3,7 @@ import { Bot, FileText, UserRound, X } from 'lucide-react';
 import { Button } from '~/components/ui/button';
 import LlmAnswer from './llmAnswer';
 import type { TaskPreview } from '~/hooks/useLiveSession';
-import { executorLabels, intentLabels } from '~/lib/status/taskLabels';
+import { executorLabels, intentLabels, taskStatusLabels } from '~/lib/status/taskLabels';
 
 type TaskDetailsProps = {
   task: TaskPreview;
@@ -34,7 +34,7 @@ export default function TaskDetails({ task, onClose }: TaskDetailsProps) {
             {task.title}
           </h2>
           <span className='rounded-md bg-secondary px-2 py-0.5 font-mono text-xs text-muted-foreground'>
-            {task.status}
+            {taskStatusLabels[task.status]}
           </span>
           <span className='ml-auto text-xs text-muted-foreground'>{task.elapsed}</span>
           <Button
@@ -55,7 +55,7 @@ export default function TaskDetails({ task, onClose }: TaskDetailsProps) {
           </section>
           <section className='space-y-2 wrap-anywhere'>
             <h3 className='flex flex-wrap items-center gap-2 font-semibold text-foreground'>
-              {task.statusAnswer ? 'Task Manager' : 'GPT 분석'}
+              {executor ? 'GPT 분석' : 'Task Manager'}
               {analysis && (
                 <span className='rounded-md bg-primary/10 px-2 py-0.5 text-xs text-primary'>
                   {intentLabels[analysis.intent]}
@@ -81,7 +81,14 @@ export default function TaskDetails({ task, onClose }: TaskDetailsProps) {
             {task.status === 'clarifying' && !originalRequest && (
               <p>요청 원문이 없어 분석을 건너뛰었어요.</p>
             )}
-            {!executor && task.error && <p className='text-destructive'>{task.error}</p>}
+            {!executor && task.error && (
+              <div className='space-y-1'>
+                <p className='text-destructive'>{task.error}</p>
+                <p className='text-muted-foreground'>
+                  요청 분석에서 중단되어 실행 도구는 호출하지 않았어요.
+                </p>
+              </div>
+            )}
             {analysis?.answerTo && (
               <p className='text-primary'>
                 위임 #{analysis.answerTo}의 확인 질문에 대한 답변이에요.
@@ -93,6 +100,11 @@ export default function TaskDetails({ task, onClose }: TaskDetailsProps) {
             )}
             {!executor && task.question && <p className='text-primary'>{task.question}</p>}
             {!executor && task.result && <p className='text-primary'>{task.result}</p>}
+            {task.capabilityAnswer && (
+              <p className='text-muted-foreground'>
+                가능 여부만 답변했어요. 이 요청으로 시작한 작업은 없어요.
+              </p>
+            )}
           </section>
           {executor && (
             <section className='space-y-2 wrap-anywhere'>

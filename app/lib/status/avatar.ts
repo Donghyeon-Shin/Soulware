@@ -31,6 +31,7 @@ export function getTaskPose(tasks: readonly Task[]): PoseState['pose'] {
   if (tasks.some((task) => task.status === 'running' && task.executor === 'codex')) return 'focus';
   const thinking = tasks.some(
     (task) =>
+      task.status === 'pending' ||
       task.status === 'analyzing' ||
       (task.status === 'running' && (task.executor === 'llm' || task.executor === 'computerUse')),
   );

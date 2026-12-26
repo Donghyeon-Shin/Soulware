@@ -9,8 +9,10 @@ import {
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { getTaskPose } from '../../app/lib/status/avatar';
+import { taskActivity } from '../../app/lib/status/taskLabels';
 import { defaultExpression, isExpression } from '../../app/lib/status/expression';
 import { isTaskContext } from '../../app/lib/transcript';
+import { isAlwaysAllowed, setAlwaysAllow } from '../approval/settings';
 import { checkCodexLogin } from '../codex';
 import { askInWindow } from '../codex/approval';
 import { setupScreenAnalysis } from '../computerUse/analyze';
@@ -18,8 +20,10 @@ import { askScreenInWindow } from '../computerUse/approval';
 import { setupWindowCapture } from '../computerUse/capture';
 import { setupInput } from '../computerUse/click';
 import { createInputEffect } from '../computerUse/effect';
-import { createTaskManager } from '../task';
+import { prepareApp } from '../computerUse/prepareApp';
+import { createTaskManager, managerReport } from '../task';
 import { analyzeTask } from '../task/analyze';
+import { createAppLauncher } from '../task/appLauncher';
 import { setupComputerUse } from '../task/computerUse';
 import { startOrchestrator } from '../task/orchestrator';
 import { resolveWorkingDirectory } from '../task/workingDirectory';
@@ -87,6 +91,13 @@ app.whenReady().then(() => {
     );
   }
 
+  ipc.handle('approval:get-always-allow', (event) => isAppFrame(event) && isAlwaysAllowed());
+  ipc.handle('approval:set-always-allow', (event, enabled: unknown) => {
+    if (!isAppFrame(event) || !win.isFocused() || !win.isVisible() || typeof enabled !== 'boolean')
+      throw new Error('음성 패널에서 직접 설정해 주세요.');
+    return setAlwaysAllow(enabled);
+  });
+
   ipc.on('task:clear-sources', (event) => {
     if (isAppFrame(event)) sourceUrls.clear();
   });
@@ -118,6 +129,7 @@ app.whenReady().then(() => {
   });
   const inputs = setupInput(win, isAppFrame, capture.recapture, effect.start, isPreviewFrame);
   const previewAnalysis = devMode && setupScreenAnalysis(win, openai, isPreviewFrame, inputs);
+  const prepareLaunch = createAppLauncher(app.getVersion());
   const computerUse = setupComputerUse(
     openai,
     capture,
@@ -161,14 +173,15 @@ app.whenReady().then(() => {
   let pendingSession: AbortController | undefined;
   let taskManager: ReturnType<typeof createTaskManager> | undefined;
   let taskController = new AbortController();
-  let poseUpdate: NodeJS.Immediate | undefined;
+  let taskUpdate: NodeJS.Immediate | undefined;
 
-  // 분석 완료와 실행 시작처럼 연달아 바뀌는 상태는 최종 자세만 한 번 전달한다.
-  function scheduleTaskPose() {
-    poseUpdate ??= setImmediate(() => {
-      poseUpdate = undefined;
-      if (avatar.isDestroyed()) return;
-      avatar.webContents.send('vrm:pose', getTaskPose(taskManager?.list() ?? []));
+  // 연달아 바뀌는 상태는 마지막 목록 하나로 표시와 자세를 함께 갱신한다.
+  function scheduleTaskUpdate() {
+    taskUpdate ??= setImmediate(() => {
+      taskUpdate = undefined;
+      const tasks = taskManager?.list() ?? [];
+      if (!win.isDestroyed()) win.webContents.send('task:activity', taskActivity(tasks));
+      if (!avatar.isDestroyed()) avatar.webContents.send('vrm:pose', getTaskPose(tasks));
     });
   }
 
@@ -188,7 +201,7 @@ app.whenReady().then(() => {
     try {
       const answer = await createLiveSession(sdp, pendingSession.signal);
       if ('sdp' in answer && !pendingSession.signal.aborted) {
-        taskManager = createTaskManager(scheduleTaskPose);
+        taskManager = createTaskManager(scheduleTaskUpdate);
       }
       return answer;
     } finally {
@@ -239,6 +252,8 @@ app.whenReady().then(() => {
     const execution = startOrchestrator(manager, task, {
       openai,
       computerUse,
+      prepareApp,
+      prepareLaunch,
       version: app.getVersion(),
       resolveCwd: (requested, previous) =>
         resolveWorkingDirectory(requested, previous, (folder) => app.getPath(folder)),
@@ -253,15 +268,8 @@ app.whenReady().then(() => {
     // 이번 위임과 이 위임이 바꾼 기존 작업을 함께 갱신
     const changed = manager.list().filter((item) => item.changedBy?.number === task.number);
     return [execution?.task ?? task, ...changed].map((item) => {
-      const { id, number, status, changedBy, analysis, question, result, error } = item;
-      const statusAnswer =
-        analysis?.intent === 'status' && status === 'completed' ? result : undefined;
-      const selectedExecutor =
-        status === 'analyzed' ? (analysis?.executor ?? undefined) : undefined;
-      const state =
-        item === execution?.task
-          ? execution.report
-          : { id, number, status, changedBy, question, selectedExecutor, statusAnswer };
+      const { analysis, result, error } = item;
+      const state = item === execution?.task ? execution.report : managerReport(item);
       // 분석 원문은 개발 모드에만 전달
       if (!app.isPackaged && devURL) return { ...state, analysis, result, error };
       return state;
@@ -273,7 +281,7 @@ app.whenReady().then(() => {
     taskController.abort();
     taskController = new AbortController();
     taskManager = undefined;
-    scheduleTaskPose();
+    scheduleTaskUpdate();
   }
 
   ipc.on('live:disconnect', (event) => {
@@ -309,7 +317,7 @@ app.whenReady().then(() => {
 
   // 패널을 최소화해도 아바타는 유지하고, 패널을 닫을 때 함께 종료
   const avatar = createVrmWindow('desktop', win);
-  avatar.webContents.on('did-finish-load', scheduleTaskPose);
+  avatar.webContents.on('did-finish-load', scheduleTaskUpdate);
   win.once('closed', () => {
     disconnectLive();
     if (!avatar.isDestroyed()) avatar.close();
