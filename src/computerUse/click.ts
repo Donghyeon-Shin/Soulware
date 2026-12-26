@@ -3,7 +3,7 @@ import timers from 'node:timers/promises';
 import type { ComputerAction } from 'openai/resources/responses/responses';
 import { listWindows, type ScreenFrame, type setupWindowCapture } from './capture.ts';
 import { createWindowsKeyboard, keyboardLabel } from './windowsKeyboard.ts';
-import { createWindowsMouse } from './windowsMouse.ts';
+import { createWindowsMouse, type PointerAction } from './windowsMouse.ts';
 import { createWindowsTarget, type WindowTarget } from './windowsTarget.ts';
 
 export type InputOffer =
@@ -35,32 +35,92 @@ type PendingInput = {
   id: number;
   capture: Capture;
   targets: WindowTarget[];
-  point?: Electron.Point;
+  pointer?: PointerAction;
   keyboard?: ComputerAction;
 };
 
-// 원본 PNG와 실제 모니터 크기가 맞을 때만 캡처 픽셀을 Windows 좌표에 대응시킴.
-function clickPoint(png: ArrayBuffer, bounds: Electron.Rectangle, click: Electron.Point) {
+const pointerNames = {
+  click: '왼쪽 클릭',
+  double_click: '더블 클릭',
+  drag: '드래그',
+  scroll: '스크롤',
+};
+
+// 원본 PNG와 실제 모니터 크기가 맞을 때만 캡처 좌표를 Windows 물리 좌표로 변환한다.
+function toPointer(
+  png: ArrayBuffer,
+  bounds: Electron.Rectangle,
+  action: ComputerAction,
+): PointerAction | undefined {
+  if (
+    action.type !== 'click' &&
+    action.type !== 'double_click' &&
+    action.type !== 'scroll' &&
+    action.type !== 'drag'
+  )
+    return;
+  if (action.keys?.length || (action.type === 'click' && action.button !== 'left')) return;
+  const points = action.type === 'drag' ? action.path : [action];
+  if (!points.length || points.length > 256) return;
   const image = nativeImage.createFromBuffer(Buffer.from(png));
   const { width, height } = image.getSize();
   if (image.isEmpty() || Math.abs(width - bounds.width) > 1 || Math.abs(height - bounds.height) > 1)
     return;
-  if (
-    !Number.isInteger(click.x) ||
-    !Number.isInteger(click.y) ||
-    click.x < 0 ||
-    click.x >= Math.min(width, bounds.width) ||
-    click.y < 0 ||
-    click.y >= Math.min(height, bounds.height)
-  )
-    return;
-  return { x: bounds.x + click.x, y: bounds.y + click.y };
+  const path: Electron.Point[] = [];
+  for (const { x, y } of points) {
+    if (
+      !Number.isInteger(x) ||
+      !Number.isInteger(y) ||
+      x < 0 ||
+      x >= Math.min(width, bounds.width) ||
+      y < 0 ||
+      y >= Math.min(height, bounds.height)
+    )
+      return;
+    const point = { x: bounds.x + x, y: bounds.y + y };
+    const previous = path.at(-1);
+    if (previous) {
+      const dx = point.x - previous.x;
+      const dy = point.y - previous.y;
+      if (!dx && !dy) continue;
+      // 시작점과 끝점만 온 경우에도 중간 위치의 창을 확인하고 순서대로 이동한다.
+      const steps = Math.ceil(Math.hypot(dx, dy) / 32);
+      if (path.length + steps > 256) return;
+      for (let i = 1; i < steps; i++) {
+        path.push({
+          x: previous.x + Math.round((dx * i) / steps),
+          y: previous.y + Math.round((dy * i) / steps),
+        });
+      }
+    }
+    path.push(point);
+  }
+  if (action.type === 'drag' && path.length < 2) return;
+  if (action.type === 'scroll') {
+    const { scroll_x: scrollX, scroll_y: scrollY } = action;
+    if (
+      !Number.isInteger(scrollX) ||
+      !Number.isInteger(scrollY) ||
+      (!scrollX && !scrollY) ||
+      Math.abs(scrollX) > 10000 ||
+      Math.abs(scrollY) > 10000
+    )
+      return;
+    return { type: 'scroll', path, scrollX, scrollY };
+  }
+  return { type: action.type, path };
 }
 
-// 패널의 포커스를 유지하면서 클릭 위치만 잠시 비워 뒤에 있는 창을 찾는다.
-function revealClickPoint(panel: BrowserWindow, point: Electron.Point) {
+// 드래그는 전체 경로가 패널을 통과해야 한다. 나머지는 해당 위치만 잠시 비운다.
+function revealPointer(panel: BrowserWindow, pointer: PointerAction) {
+  if (pointer.type === 'drag') {
+    panel.setIgnoreMouseEvents(true);
+    return () => {
+      if (!panel.isDestroyed()) panel.setIgnoreMouseEvents(false);
+    };
+  }
   const bounds = panel.getBounds();
-  const dip = screen.screenToDipPoint(point);
+  const dip = screen.screenToDipPoint(pointer.path[0]);
   const x = dip.x - bounds.x;
   const y = dip.y - bounds.y;
   const { width, height } = bounds;
@@ -147,34 +207,41 @@ export function setupInput(
         offer = { id: ++sequence, capture: frame, targets, keyboard: first };
         return { id: offer.id, windows: targets.map((target) => target.title), keyboard: label };
       }
-      if (first?.type !== 'click' || first.button !== 'left' || first.keys?.length) {
-        return { reason: '첫 동작이 왼쪽 클릭이나 키보드 입력일 때만 실행할 수 있어요.' };
-      }
-      const point = clickPoint(png, frame.display.bounds, first);
-      if (!point) return { reason: '화면과 캡처 해상도가 달라 클릭할 수 없어요.' };
+      const pointer = first && toPointer(png, frame.display.bounds, first);
+      if (!pointer)
+        return {
+          reason: '첫 동작을 실행할 수 없어요. 마우스 동작은 보조 키 없이 화면 안에서만 가능해요.',
+        };
       mouse ??= createWindowsMouse();
-      const restore = revealClickPoint(panel, point);
-      let target;
+      const restore = revealPointer(panel, pointer);
+      const targets: WindowTarget[] = [];
       try {
-        target = windows.at(point);
+        for (const point of pointer.path) {
+          const target = windows.at(point);
+          if (!target)
+            return {
+              reason:
+                '해당 위치에서 입력할 외부 창을 찾지 못했어요. 대상 창을 앞으로 가져온 뒤 다시 캡처해 주세요.',
+            };
+          if (targets.length && targets[0].key !== target.key)
+            return {
+              reason: '한 창 안에서만 드래그할 수 있어요. 경로에 다른 창이 있는지 확인해 주세요.',
+            };
+          targets.push(target);
+        }
       } finally {
         restore?.();
       }
-      if (!target)
-        return {
-          reason:
-            '클릭 위치에서 제목이 있는 외부 창을 찾지 못했어요. 대상 창을 앞으로 가져온 뒤 다시 캡처해 주세요.',
-        };
-      // 클릭 바로 다음의 입력 한 건만 함께 제안한다. 그 뒤의 Enter 등은 실행하지 않는다.
-      const label = keyboardLabel(actions[1]);
+      // 일반 왼쪽 클릭 직후만 키보드 입력 한 건을 함께 제안한다.
+      const label = pointer.type === 'click' ? keyboardLabel(actions[1]) : undefined;
       offer = {
         id: ++sequence,
         capture: frame,
-        targets: [target],
-        point,
+        targets,
+        pointer,
         keyboard: label ? actions[1] : undefined,
       };
-      return { id: offer.id, title: target.title, keyboard: label };
+      return { id: offer.id, title: targets[0].title, keyboard: label };
     } catch {
       return { reason: 'Windows에서 입력할 대상을 확인하지 못했어요.' };
     }
@@ -195,12 +262,12 @@ export function setupInput(
       )
         return { message: stopped };
       const pending = offer;
-      const { point } = pending;
-      if (kind !== 'click' && kind !== 'keyboard') return { message: stopped };
-      if (kind === 'click' && !point) return { message: stopped };
+      const { pointer } = pending;
+      if (kind !== 'pointer' && kind !== 'keyboard') return { message: stopped };
+      if (kind === 'pointer' && !pointer) return { message: stopped };
       if (kind === 'keyboard' && !pending.keyboard) return { message: stopped };
-      if (!point && !Number.isInteger(windowIndex)) return { message: stopped };
-      const target = pending.targets[point ? 0 : windowIndex];
+      if (!pointer && !Number.isInteger(windowIndex)) return { message: stopped };
+      const target = pending.targets[pointer ? 0 : windowIndex];
       if (!target) return { message: stopped };
       offer = undefined;
       const controller = new AbortController();
@@ -228,21 +295,45 @@ export function setupInput(
         const reason = captureProblem(pending.capture);
         if (reason) return { message: reason };
         if (kind === 'keyboard') keyboard ??= createWindowsKeyboard();
-        if (point) {
-          restorePanel = revealClickPoint(panel, point);
-          const current = windows.at(point);
-          if (current?.key !== target.key || current.child !== target.child)
-            return { message: '대상 창이 이동했거나 가려졌어요. 다시 캡처해 주세요.' };
-          if (current.title !== target.title)
-            return { message: '대상 창의 제목이 바뀌었어요. 다시 캡처해 주세요.' };
+        if (pointer) {
+          restorePanel = revealPointer(panel, pointer);
+          for (const [index, point] of pointer.path.entries()) {
+            const current = windows.at(point);
+            const expected = pending.targets[index];
+            if (current?.key !== expected.key || current.child !== expected.child)
+              return { message: '대상 창이 이동했거나 가려졌어요. 다시 캡처해 주세요.' };
+            if (current.title !== expected.title)
+              return { message: '대상 창의 제목이 바뀌었어요. 다시 캡처해 주세요.' };
+          }
         }
         // 여기부터는 클릭하거나 선택한 창을 활성화하면서 패널이 포커스를 잃음
         panel.removeListener('blur', stop);
+        // 비활성 창 스크롤 설정에 의존하지 않도록 별도 클릭 없이 대상 창을 활성화한다.
+        if (pointer?.type === 'scroll') {
+          if (!windows.focus(target)) return { message: '스크롤할 창을 활성화하지 못했어요.' };
+          await timers.setTimeout(60, undefined, { signal: controller.signal });
+          const problem = captureProblem(pending.capture);
+          if (problem) return { message: problem };
+          const current = windows.at(pointer.path[0]);
+          if (
+            !isAppFrame(event) ||
+            !panel.isVisible() ||
+            !windows.isForeground(target) ||
+            current?.key !== target.key ||
+            current.child !== target.child ||
+            current.title !== target.title
+          )
+            return { message: '스크롤 대상이 바뀌어 중단했어요. 다시 캡처해 주세요.' };
+        }
         capture = undefined;
-        if (point) {
-          if (!mouse?.click(point))
-            return { message: '클릭 입력을 완료하지 못했어요. 다시 캡처해 주세요.' };
-          sentMessage = '왼쪽 클릭을 한 번 보냈어요.';
+        if (pointer) {
+          const name = pointerNames[pointer.type];
+          const active = () =>
+            !!windows?.isForeground(target) && isAppFrame(event) && panel.isVisible();
+          if (!(await mouse?.run(pointer, controller.signal, active)))
+            return { message: `${name} 입력을 완료하지 못했어요. 다시 캡처해 주세요.` };
+          sentMessage =
+            pointer.type === 'drag' ? '드래그를 한 번 보냈어요.' : `${name}을 한 번 보냈어요.`;
         } else if (!windows.focus(target)) {
           return { message: '선택한 창을 활성화할 수 없어 키보드 입력을 중단했어요.' };
         }
@@ -256,10 +347,10 @@ export function setupInput(
             error = '키보드 입력을 완료하지 못했어요. 대상 창을 확인해 주세요.';
           // 클릭만 전달된 경우에도 변경된 화면을 보여 줌.
           if (error) {
-            if (!point) return { message: error };
+            if (!pointer) return { message: error };
             sentMessage = `클릭은 보냈어요. ${error}`;
           } else {
-            sentMessage = point
+            sentMessage = pointer
               ? '클릭과 키보드 입력을 한 번씩 보냈어요.'
               : '키보드 입력을 한 번 보냈어요.';
           }

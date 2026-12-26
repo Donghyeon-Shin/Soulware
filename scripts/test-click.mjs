@@ -85,6 +85,7 @@ function setup(t) {
     isDestroyed: () => false,
     getBounds: () => ({ x: 100, y: 0, width: 510, height: 734 }),
     setShape: mock.fn(),
+    setIgnoreMouseEvents: mock.fn(),
   });
   let execute;
   panel.webContents = Object.assign(new EventEmitter(), {
@@ -108,7 +109,7 @@ function setup(t) {
     prepare,
     recapture,
     run: execute,
-    execute: async (sender, id, kind = 'click', index) =>
+    execute: async (sender, id, kind = 'pointer', index) =>
       (await execute(sender, id, kind, index)).message,
   };
 }
@@ -124,6 +125,19 @@ test('가상 데스크톱의 양 끝과 음수 좌표도 정확한 픽셀 중앙
 const winTest = process.platform === 'win32' ? test : test.skip;
 const textAction = { type: 'type', text: '소울' };
 const enter = { type: 'keypress', keys: ['ENTER'] };
+const doubleClick = { type: 'double_click', x: 60, y: 45, keys: null };
+const scroll = { type: 'scroll', x: 60, y: 45, scroll_x: 200, scroll_y: 300 };
+const drag = {
+  type: 'drag',
+  path: [
+    { x: 20, y: 45 },
+    { x: 100, y: 45 },
+  ],
+};
+
+function mouseEvents() {
+  return send.mock.calls.flatMap(({ arguments: [, inputs] }) => inputs.map((input) => input.mouse));
+}
 
 async function advanceInput(t) {
   t.mock.timers.tick(800);
@@ -132,8 +146,184 @@ async function advanceInput(t) {
   t.mock.timers.tick(150);
 }
 
+winTest('더블 클릭은 한 좌표에서 두 번 누르고 떼며 키보드 동작은 묶지 않는다', async (t) => {
+  const { prepare, execute, recapture } = setup(t);
+  const offer = await prepare(doubleClick, textAction);
+  assert.equal(offer.keyboard, undefined);
+  assert.match(await execute(frame, offer.id, 'keyboard'), /취소/);
+  const result = execute(frame, offer.id);
+  t.mock.timers.tick(800);
+  assert.match(await result, /더블 클릭/);
+  assert.deepEqual(
+    mouseEvents().map((m) => m.flags),
+    [0xc001, 2, 4, 2, 4],
+  );
+  assert.equal(recapture.mock.callCount(), 1);
+});
+
+for (const count of [2, 4]) {
+  winTest('더블 클릭 도중 ' + count + '개 이벤트만 전송되면 버튼을 해제한다', async (t) => {
+    const { prepare, execute } = setup(t);
+    send.mock.mockImplementationOnce(() => count);
+    const result = execute(frame, (await prepare(doubleClick)).id);
+    t.mock.timers.tick(800);
+    assert.match(await result, /완료하지 못했어요/);
+    assert.equal(send.mock.callCount(), 2);
+    assert.equal(send.mock.calls[1].arguments[0], 1);
+    assert.equal(send.mock.calls[1].arguments[1][0].mouse.flags, 4);
+  });
+}
+
+for (const sign of [1, -1]) {
+  winTest(
+    '스크롤은 별도 클릭 없이 창을 활성화하고 세로·가로 휠 방향을 변환한다 ' + sign,
+    async (t) => {
+      const { prepare, execute, recapture } = setup(t);
+      const proposal = {
+        ...scroll,
+        scroll_x: scroll.scroll_x * sign,
+        scroll_y: scroll.scroll_y * sign,
+      };
+      const offer = await prepare(proposal, enter);
+      assert.equal(offer.keyboard, undefined);
+      const result = execute(frame, offer.id);
+      await advanceInput(t);
+      assert.match(await result, /스크롤/);
+      assert.equal(windows.SetForegroundWindow.mock.callCount(), 1);
+      assert.deepEqual(
+        mouseEvents().map((m) => [m.flags, m.data | 0]),
+        [
+          [0xc001, 0],
+          [0x0800, -360 * sign],
+          [0x1000, 240 * sign],
+        ],
+      );
+      assert.equal(recapture.mock.callCount(), 1);
+    },
+  );
+}
+
+winTest('스크롤 직전 포커스를 빼앗기면 휠을 보내지 않는다', async (t) => {
+  const { prepare, execute, recapture } = setup(t);
+  const offer = await prepare(scroll);
+  const result = execute(frame, offer.id);
+  t.mock.timers.tick(800);
+  await Promise.resolve();
+  t.mock.method(windows, 'GetForegroundWindow', () => 999);
+  t.mock.timers.tick(60);
+  assert.match(await result, /스크롤 대상/);
+  assert.equal(send.mock.callCount(), 0);
+  assert.equal(recapture.mock.callCount(), 0);
+});
+
+winTest('스크롤할 창을 활성화하는 동안 모니터 배율이 바뀌면 중단한다', async (t) => {
+  const { prepare, execute } = setup(t);
+  const result = execute(frame, (await prepare(scroll)).id);
+  t.mock.timers.tick(800);
+  await Promise.resolve();
+  display.scaleFactor = 1.25;
+  try {
+    t.mock.timers.tick(60);
+    assert.match(await result, /모니터/);
+    assert.equal(send.mock.callCount(), 0);
+  } finally {
+    display.scaleFactor = 1.5;
+  }
+});
+
+winTest('드래그는 음수 모니터에서 시작점부터 중간점과 끝점까지 이동한 후 해제한다', async (t) => {
+  const { panel, prepare, execute, recapture } = setup(t);
+  const offer = await prepare(drag, textAction);
+  assert.ok(offer.id);
+  assert.equal(offer.keyboard, undefined);
+  const result = execute(frame, offer.id);
+  t.mock.timers.tick(800);
+  for (let i = 0; i < 3; i++) {
+    await Promise.resolve();
+    t.mock.timers.tick(16);
+  }
+  await Promise.resolve();
+  await Promise.resolve();
+  t.mock.timers.tick(80);
+  assert.match(await result, /드래그/);
+  assert.deepEqual(
+    mouseEvents().map((m) => m.flags),
+    [0xc001, 2, 0xc001, 0xc001, 0xc001, 4],
+  );
+  assert.deepEqual(
+    mouseEvents()
+      .filter((m) => m.flags === 0xc001)
+      .map((m) => m.dx),
+    [-100, -73, -47, -20].map((x) => absoluteAxis(x, -120, 360)),
+  );
+  assert.deepEqual(
+    panel.setIgnoreMouseEvents.mock.calls.map((c) => c.arguments[0]),
+    [true, false, true, false],
+  );
+  assert.equal(recapture.mock.callCount(), 1);
+});
+
+for (const mode of ['중지', 'Esc', '포커스 상실', '전송 실패']) {
+  winTest('드래그 도중 ' + mode + ' 시 버튼을 해제하고 패널을 복원한다', async (t) => {
+    const { panel, clicks, prepare, execute } = setup(t);
+    const result = execute(frame, (await prepare(drag)).id);
+    t.mock.timers.tick(800);
+    await Promise.resolve();
+    assert.equal(mouseEvents().at(-1).flags, 2);
+    if (mode === '중지') clicks.cancel();
+    if (mode === 'Esc') t.mock.method(windows, 'GetAsyncKeyState', (key) => (key === 27 ? -1 : 0));
+    if (mode === '포커스 상실') t.mock.method(windows, 'GetForegroundWindow', () => 999);
+    if (mode === '전송 실패') send.mock.mockImplementationOnce(() => 0);
+    t.mock.timers.tick(16);
+    assert.match(await result, /취소|완료하지 못했어요/);
+    assert.equal(mouseEvents().at(-1).flags, 4);
+    assert.equal(panel.setIgnoreMouseEvents.mock.calls.at(-1).arguments[0], false);
+  });
+}
+
+winTest('드래그 중단 때 버튼 해제에 실패하면 해제만 한 번 더 시도한다', async (t) => {
+  const { clicks, prepare, execute } = setup(t);
+  const result = execute(frame, (await prepare(drag)).id);
+  t.mock.timers.tick(800);
+  await Promise.resolve();
+  send.mock.mockImplementationOnce(() => 0);
+  clicks.cancel();
+  await result;
+  assert.deepEqual(
+    mouseEvents().map((m) => m.flags),
+    [0xc001, 2, 4, 4],
+  );
+});
+
+winTest('드래그 경로 중간에 다른 창이 있으면 제안과 실행을 모두 차단한다', async (t) => {
+  const { prepare, execute } = setup(t);
+  const offer = await prepare(drag);
+  t.mock.method(windows, 'WindowFromPhysicalPoint', (p) => (p.x === -73 ? 9 : 1));
+  t.mock.method(windows, 'GetAncestor', (child) => (child === 9 ? 10 : 2));
+  const result = execute(frame, offer.id);
+  t.mock.timers.tick(800);
+  assert.match(await result, /대상 창/);
+  assert.match((await prepare(drag)).reason, /한 창/);
+  assert.equal(send.mock.callCount(), 0);
+});
+
+winTest('잘못된 경로·거리·보조 키로 실행 제안을 만들지 않는다', async (t) => {
+  const { prepare } = setup(t);
+  for (const invalid of [
+    { ...drag, path: [drag.path[0], drag.path[0]] },
+    { ...drag, path: [drag.path[0], { x: 120, y: 45 }, drag.path[1]] },
+    { ...scroll, scroll_x: 0, scroll_y: 0 },
+    { ...scroll, scroll_x: 10001 },
+    { ...scroll, scroll_y: 0.2 },
+    { ...doubleClick, x: -1 },
+    ...[drag, scroll, doubleClick].map((a) => ({ ...a, keys: ['Ctrl'] })),
+  ])
+    assert.ok((await prepare(invalid)).reason);
+  assert.equal(send.mock.callCount(), 0);
+});
+
 for (const [title, actions, kind] of [
-  ['클릭', [action], 'click'],
+  ['클릭', [action], 'pointer'],
   ['클릭과 한글 입력', [action, textAction, enter], 'keyboard'],
   ['키보드 단독', [textAction], 'keyboard'],
 ]) {
@@ -164,12 +354,12 @@ winTest('재캡처 실패 시 입력 성공을 보존하고 이전 제안을 다
     throw new Error('capture failed');
   });
   const offer = await prepare();
-  const result = run(frame, offer.id, 'click');
+  const result = run(frame, offer.id, 'pointer');
   await advanceInput(t);
   const reply = await result;
   assert.equal(reply.frame, null);
   assert.match(reply.message, /보냈어요/);
-  await run(frame, offer.id, 'click');
+  await run(frame, offer.id, 'pointer');
   assert.equal(send.mock.callCount(), 1);
   assert.equal(recapture.mock.callCount(), 1);
 });
@@ -178,8 +368,9 @@ winTest('재캡처 중 수동 캡처가 시작되면 늦은 자동 화면을 버
   const { prepare, clicks, run, recapture } = setup(t);
   const wait = Promise.withResolvers();
   recapture.mock.mockImplementationOnce(() => wait.promise);
-  const result = run(frame, (await prepare()).id, 'click');
+  const result = run(frame, (await prepare()).id, 'pointer');
   t.mock.timers.tick(800);
+  await Promise.resolve();
   await Promise.resolve();
   clicks.captured(5, display);
   assert.ok(recapture.mock.calls[0].arguments[1].aborted);
@@ -221,6 +412,7 @@ winTest('패널 뒤의 창을 찾아 클릭과 텍스트 입력을 실행하고 
   assert.ok(!covered());
   assert.ok(covered(50, 50));
   assert.equal(send.mock.callCount(), 1);
+  await Promise.resolve();
   t.mock.timers.tick(150);
   assert.match(await result, /한 번씩/);
   assert.equal(send.mock.callCount(), 2);
@@ -237,6 +429,7 @@ winTest('제안 이후 패널을 옮겨 좌표를 가려도 클릭이 전달될 
   await Promise.resolve();
   assert.equal(send.mock.callCount(), 1);
   assert.ok(!covered());
+  await Promise.resolve();
   t.mock.timers.tick(80);
   assert.match(await result, /보냈어요/);
   assert.ok(covered());
@@ -279,7 +472,7 @@ winTest(
     assert.equal(blocked.keyboard, undefined);
     assert.match(await execute(frame, blocked.id, 'keyboard'), /취소/);
     const { id } = await prepare(action, textAction);
-    const result = execute(frame, id, 'click');
+    const result = execute(frame, id, 'pointer');
     await advanceInput(t);
     assert.match(await result, /클릭/);
     assert.equal(send.mock.callCount(), 1);

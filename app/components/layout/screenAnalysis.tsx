@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { LoaderCircle, MousePointerClick, ScanText, Square } from 'lucide-react';
 import { Button } from '~/components/ui/button';
-import { ActionList } from './screenActions';
+import { ActionList, pointerLabel } from './screenActions';
 import type { ScreenAnalysis, ScreenMode } from '../../../src/computerUse/analyze';
 import type { ScreenFrame } from '../../../src/computerUse/capture';
 
@@ -27,6 +27,7 @@ export default function ScreenAnalysisPanel({
   const request = useRef<AbortController | null>(null);
   const proposal = result && 'actions' in result ? result : undefined;
   const offer = proposal?.input;
+  const pointer = pointerLabel(proposal?.actions[0]);
 
   function cancel() {
     request.current?.abort();
@@ -70,7 +71,7 @@ export default function ScreenAnalysisPanel({
     }
   }
 
-  async function runInput(kind: 'click' | 'keyboard') {
+  async function runInput(kind: 'pointer' | 'keyboard') {
     const bridge = window.windowCapture;
     if (!bridge || !proposal || !offer || !('id' in offer) || request.current) return;
     if ('windows' in offer && (kind !== 'keyboard' || windowIndex === undefined)) return;
@@ -162,14 +163,14 @@ export default function ScreenAnalysisPanel({
           </div>
         )}
         {proposal && <ActionList actions={proposal.actions} />}
-        {offer && 'title' in offer && (
+        {offer && 'title' in offer && pointer && (
           <div className={offer.keyboard ? 'mb-2 space-y-2' : 'mb-2 flex items-center gap-2'}>
             <span className='block min-w-0 flex-1 truncate text-[13px]' title={offer.title}>
               대상 창 · {offer.title}
             </span>
             <div className='flex flex-wrap gap-2'>
-              <Button size='sm' onClick={() => runInput('click')}>
-                1번 위치 왼쪽 클릭
+              <Button size='sm' onClick={() => runInput('pointer')}>
+                {pointer}
               </Button>
               {offer.keyboard && (
                 <Button size='sm' variant='outline' onClick={() => runInput('keyboard')}>

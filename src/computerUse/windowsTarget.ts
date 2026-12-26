@@ -101,5 +101,9 @@ export function createWindowsTarget() {
     );
   }
 
-  return { at, fromSource, focus, hasFocus };
+  function isForeground(target: WindowTarget) {
+    return foreground() === target.root;
+  }
+
+  return { at, fromSource, focus, hasFocus, isForeground };
 }

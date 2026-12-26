@@ -66,7 +66,7 @@ const windowCapture = {
     ipcRenderer.invoke('capture:analyze', image, question, mode, captureId),
   runInput: async (
     id: number,
-    kind: 'click' | 'keyboard', // Computer Use 동작
+    kind: 'pointer' | 'keyboard', // Computer Use 동작
     windowIndex?: number,
   ): Promise<InputResult> => {
     if (!navigator.userActivation.isActive)

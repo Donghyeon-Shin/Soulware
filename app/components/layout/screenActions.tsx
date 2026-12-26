@@ -6,6 +6,26 @@ function position(point: { x: number; y: number }) {
   return `(${point.x}, ${point.y})`;
 }
 
+export function pointerLabel(action?: ComputerAction) {
+  switch (action?.type) {
+    case 'click':
+      return action.button === 'left' ? '1번 위치 왼쪽 클릭' : undefined;
+    case 'double_click':
+      return '1번 위치 더블 클릭';
+    case 'drag':
+      return '1번 경로 드래그';
+    case 'scroll':
+      return '1번 위치 스크롤';
+  }
+}
+
+function scrollDistance({ scroll_x: x, scroll_y: y }: ComputerAction.Scroll) {
+  const directions = [];
+  if (x) directions.push(`${x > 0 ? '오른쪽' : '왼쪽'}으로 약 ${Math.abs(x)}px`);
+  if (y) directions.push(`${y > 0 ? '아래' : '위'}로 약 ${Math.abs(y)}px`);
+  return directions.join(', ') || '0px';
+}
+
 // Computer Use 조작 동작
 function describe(action: ComputerAction) {
   const keys = 'keys' in action && action.keys?.length ? action.keys.join(' + ') + ' + ' : '';
@@ -17,7 +37,7 @@ function describe(action: ComputerAction) {
     case 'move':
       return `${keys}마우스 이동 ${position(action)}`;
     case 'scroll':
-      return `${keys}스크롤 ${position(action)} · 가로 ${action.scroll_x}, 세로 ${action.scroll_y} px`;
+      return `${keys}스크롤 ${position(action)} · ${scrollDistance(action)}`;
     case 'drag':
       return `${keys}드래그 ${position(action.path[0])} → ${position(action.path.at(-1)!)}`;
     case 'keypress':
@@ -67,12 +87,13 @@ export function ActionMarkers({
       {actions.map((action, i) => {
         const point = action.type === 'drag' ? action.path[0] : 'x' in action ? action : null;
         if (!point) return null;
+        const end = action.type === 'drag' ? action.path.at(-1) : undefined;
         return (
           <div key={i}>
             {action.type === 'drag' && (
               <svg
                 viewBox={`0 0 ${width} ${height}`}
-                className='absolute inset-0 size-full text-primary'
+                className='absolute inset-0 size-full text-primary drop-shadow-sm'
               >
                 <polyline
                   points={action.path.map(({ x, y }) => `${x},${y}`).join(' ')}
@@ -83,10 +104,24 @@ export function ActionMarkers({
                 />
               </svg>
             )}
+            {end && (
+              <div
+                className='absolute size-3 -translate-1/2 rounded-xs bg-primary ring-1 ring-black/70'
+                style={{ left: `${(end.x / width) * 100}%`, top: `${(end.y / height) * 100}%` }}
+              />
+            )}
             <div
               className='absolute size-4 -translate-1/2 rounded-full border-2 border-primary ring-1 ring-black/70'
               style={{ left: `${(point.x / width) * 100}%`, top: `${(point.y / height) * 100}%` }}
             >
+              {action.type === 'scroll' && (action.scroll_x !== 0 || action.scroll_y !== 0) && (
+                <span
+                  className='grid size-full place-items-center rounded-full bg-primary text-xs leading-none text-primary-foreground'
+                  style={{ rotate: `${Math.atan2(action.scroll_y, action.scroll_x)}rad` }}
+                >
+                  ➜
+                </span>
+              )}
               <span
                 className={`absolute grid size-4.5 place-items-center rounded-full bg-primary text-xs font-bold text-primary-foreground shadow-md ${point.y > height / 2 ? 'bottom-3' : 'top-3'} ${point.x > width / 2 ? 'right-3' : 'left-3'}`}
               >
