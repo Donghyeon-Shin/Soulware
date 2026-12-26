@@ -1,14 +1,30 @@
-import { BrowserWindow, desktopCapturer, type IpcMainInvokeEvent } from 'electron';
+import { BrowserWindow, desktopCapturer, screen, type IpcMainInvokeEvent } from 'electron';
+import { setTimeout as delay } from 'node:timers/promises';
 
 export type CaptureWindow = { id: string; name: string };
+export type CaptureTarget = 'screen' | CaptureWindow;
+
+async function cursorDisplay() {
+  const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const sources = await desktopCapturer.getSources({
+    types: ['screen'],
+    thumbnailSize: { width: 0, height: 0 },
+  });
+  // 화면 목록의 순서와 모니터 번호는 다를 수 있음.
+  const match = sources.find((source) => source.display_id === String(display.id));
+  if (match) return match;
+  if (sources.length === 1 && !sources[0].display_id && screen.getAllDisplays().length === 1) {
+    return sources[0];
+  }
+}
 
 async function listWindows() {
-  // 목록을 열 때는 모든 창의 이미지를 만들지 않는다.
+  // 목록을 열 때는 모든 창의 이미지를 만들지 않음.
   const sources = await desktopCapturer.getSources({
     types: ['window'],
     thumbnailSize: { width: 0, height: 0 },
   });
-  // Windows의 window:HWND:YY 중 HWND로 패널, 아바타, 승인창 등을 제외한다.
+  // Windows의 window:HWND:YY 중 HWND로 패널, 아바타, 승인창 등을 제외.
   const own = new Set(
     BrowserWindow.getAllWindows().map((win) => win.getMediaSourceId().split(':')[1]),
   );
@@ -18,6 +34,7 @@ async function listWindows() {
   });
 }
 
+// Capture Setup
 export function setupWindowCapture(
   panel: BrowserWindow,
   pageURL: string,
@@ -26,10 +43,16 @@ export function setupWindowCapture(
   const contents = panel.webContents;
   let selected: Electron.DesktopCapturerSource | undefined;
   let timeout: ReturnType<typeof setTimeout> | undefined;
+  let captureId = 0;
+  const excluded: BrowserWindow[] = [];
 
   function reset() {
+    captureId++;
     clearTimeout(timeout);
     selected = undefined;
+    for (const win of excluded.splice(0)) {
+      if (!win.isDestroyed()) win.setContentProtection(false);
+    }
   }
 
   contents.ipc.handle('capture:list', async (event) => {
@@ -37,21 +60,53 @@ export function setupWindowCapture(
     return (await listWindows()).map(({ id, name }) => ({ id, name }));
   });
 
-  contents.ipc.handle('capture:select', async (event, target: CaptureWindow) => {
+  contents.ipc.handle('capture:select', async (event, target: CaptureTarget) => {
+    if (!isAppFrame(event) || !panel.isVisible()) return false;
+    if (target !== 'screen' && typeof target?.id !== 'string') return false;
     reset();
-    if (!isAppFrame(event) || typeof target?.id !== 'string') return false;
-    // 목록을 본 뒤 창이 닫히거나 다른 문서로 바뀐 경우에는 다시 선택한다.
-    const sources = await listWindows();
-    if (contents.isDestroyed() || !isAppFrame(event) || !panel.isVisible()) return false;
-    selected = sources.find(({ id, name }) => id === target.id && name === target.name);
-    if (selected) timeout = setTimeout(reset, 5000);
-    return !!selected;
+    const id = captureId;
+    const source =
+      target === 'screen'
+        ? await cursorDisplay()
+        : (await listWindows()).find((item) => item.id === target.id && item.name === target.name);
+    if (
+      !source ||
+      id !== captureId ||
+      contents.isDestroyed() ||
+      !isAppFrame(event) ||
+      !panel.isVisible()
+    )
+      return false;
+
+    // Windows는 다음 화면 합성 시점에 제외 설정을 반영, 캡처할 때만 적용
+    if (target === 'screen') {
+      try {
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (win.isContentProtected()) continue;
+          win.setContentProtection(true);
+          excluded.push(win);
+        }
+        await delay(60);
+      } catch {
+        reset();
+        return false;
+      }
+      if (id !== captureId) return false;
+    }
+    selected = source;
+    timeout = setTimeout(reset, 5000);
+    return id;
+  });
+
+  contents.ipc.handle('capture:finish', (event, id: number) => {
+    if (isAppFrame(event) && id === captureId) reset();
   });
 
   const ready = () => !!selected && panel.isVisible();
   contents.on('did-start-loading', reset);
   contents.on('render-process-gone', reset);
   panel.on('hide', reset);
+  panel.once('closed', reset);
   contents.session.setDisplayMediaRequestHandler((request, grant) => {
     if (
       contents.isDestroyed() ||
@@ -64,7 +119,10 @@ export function setupWindowCapture(
     )
       return grant(null);
     const video = selected;
-    reset();
+    // 권한은 한 번만 사용하고, 첫 프레임을 복사한 후에 창 제외를 해제.
+    selected = undefined;
+    clearTimeout(timeout);
+    timeout = setTimeout(reset, 9000);
     grant({ video });
   });
   return ready;

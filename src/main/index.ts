@@ -256,7 +256,7 @@ app.whenReady().then(() => {
   win.webContents.on('did-start-loading', disconnectLive);
   win.webContents.on('render-process-gone', disconnectLive);
 
-  // 개발 패널에서 선택한 창의 영상 한 번과 기존 마이크 권한만 허용
+  // 개발 패널에서 선택한 화면의 영상 한 번과 기존 마이크 권한만 허용
   const captureReady =
     !app.isPackaged && devURL ? setupWindowCapture(win, pageURL, isAppFrame) : () => false;
   session.setPermissionCheckHandler(

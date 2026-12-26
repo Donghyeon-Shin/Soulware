@@ -2,7 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { ApprovalDecision, CodexLoginStatus } from '../../app/lib/status/codex';
 import type { Expression } from '../../app/lib/status/expression';
 import type { Mouth } from '../../app/lib/vrm/lipSync';
-import type { CaptureWindow } from '../computerUse/capture';
+import type { CaptureTarget, CaptureWindow } from '../computerUse/capture';
 import type { Task, TaskContext, TaskReport } from '../task/types';
 import type { LiveAnswer } from './openai';
 
@@ -49,10 +49,12 @@ const codex = {
   previewApproval: (): Promise<ApprovalDecision> => ipcRenderer.invoke('codex:preview-approval'),
 };
 
-// 창 캡처
+// 모니터 또는 개별 창 캡처
 const windowCapture = {
   list: (): Promise<CaptureWindow[]> => ipcRenderer.invoke('capture:list'),
-  select: (target: CaptureWindow): Promise<boolean> => ipcRenderer.invoke('capture:select', target),
+  select: (target: CaptureTarget): Promise<number | false> =>
+    ipcRenderer.invoke('capture:select', target),
+  finish: (id: number): Promise<void> => ipcRenderer.invoke('capture:finish', id),
 };
 
 if (import.meta.env.DEV) contextBridge.exposeInMainWorld('windowCapture', windowCapture);

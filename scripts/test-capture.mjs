@@ -1,26 +1,45 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { mock, test } from 'node:test';
-import { captureWindow } from '../app/lib/capture.ts';
+import { captureFrame } from '../app/lib/capture.ts';
 
 // 실제 창 목록이나 화면을 읽지 않고 IPC와 한 프레임 캡처를 확인한다.
 const target = { id: 'window:50:0', name: '테스트 창' };
-const getSources = mock.fn(async () => [
-  { id: 'window:10:0', name: '음성 패널' },
-  { id: 'window:20:1', name: '아바타' },
-  { id: 'screen:0:0', name: '전체 화면' },
-  { ...target, thumbnail: '전달하면 안 되는 정보' },
-]);
+const own = {
+  getMediaSourceId: () => 'window:10:1',
+  isContentProtected: () => false,
+  isDestroyed: () => false,
+  setContentProtection: mock.fn(),
+};
+const displays = [{ id: 12 }, { id: 37 }];
+const screens = [
+  { id: 'screen:0:0', display_id: '12' },
+  { id: 'screen:1:0', display_id: '37' },
+];
+const getSources = mock.fn(async ({ types }) =>
+  types[0] === 'screen'
+    ? screens
+    : [
+        { id: 'window:10:0', name: '음성 패널' },
+        { id: 'window:20:1', name: '아바타' },
+        { id: 'screen:0:0', name: '전체 화면' },
+        { ...target, thumbnail: '전달하면 안 되는 정보' },
+      ],
+);
 mock.module('electron', {
   namedExports: {
-    BrowserWindow: { getAllWindows: () => [{ getMediaSourceId: () => 'window:10:1' }] },
+    BrowserWindow: { getAllWindows: () => [own, { ...own, isContentProtected: () => true }] },
+    screen: {
+      getCursorScreenPoint: () => ({ x: -120, y: 100 }),
+      getDisplayNearestPoint: ({ x }) => (x < 0 ? displays[1] : displays[0]),
+      getAllDisplays: () => displays,
+    },
     desktopCapturer: { getSources },
   },
 });
 const { setupWindowCapture } = await import('../src/computerUse/capture.ts');
 
-test('개발 패널에서 선택한 외부 창의 영상만 한 번 허용한다', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+function setupPanel() {
   const panel = new EventEmitter();
   const frame = { url: 'http://localhost/' };
   const handlers = {};
@@ -43,15 +62,6 @@ test('개발 패널에서 선택한 외부 창의 영상만 한 번 허용한다
   const ready = setupWindowCapture(panel, frame.url, (event) => event === frame);
   const list = handlers['capture:list'];
   const select = handlers['capture:select'];
-  assert.deepEqual(await list({}), []);
-  assert.deepEqual(await list(frame), [target]);
-  assert.deepEqual(getSources.mock.calls[0].arguments[0], {
-    types: ['window'],
-    thumbnailSize: { width: 0, height: 0 },
-  });
-  assert.equal(await select({}, target), false);
-  assert.equal(await select(frame, { ...target, name: '이전 제목' }), false);
-  assert.equal(await select(frame, { id: 'window:80:0', name: '닫힌 창' }), false);
   const grant = (overrides = {}) => {
     let granted;
     request(
@@ -62,8 +72,23 @@ test('개발 패널에서 선택한 외부 창의 영상만 한 번 허용한다
     );
     return granted;
   };
+  return { panel, frame, ready, list, select, grant, finish: handlers['capture:finish'] };
+}
+
+test('개발 패널에서 선택한 외부 창의 영상만 한 번 허용한다', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { panel, frame, ready, list, select, grant } = setupPanel();
+  assert.deepEqual(await list({}), []);
+  assert.deepEqual(await list(frame), [target]);
+  assert.deepEqual(getSources.mock.calls.at(-1).arguments[0], {
+    types: ['window'],
+    thumbnailSize: { width: 0, height: 0 },
+  });
+  assert.equal(await select({}, target), false);
+  assert.equal(await select(frame, { ...target, name: '이전 제목' }), false);
+  assert.equal(await select(frame, { id: 'window:80:0', name: '닫힌 창' }), false);
   assert.equal(grant(), null);
-  assert.equal(await select(frame, target), true);
+  assert.ok(await select(frame, target));
   assert.equal(grant({ userGesture: false }), null);
   assert.equal(grant({ audioRequested: true }), null);
   assert.equal(grant({ frame: {} }), null);
@@ -77,6 +102,48 @@ test('개발 패널에서 선택한 외부 창의 영상만 한 번 허용한다
   assert.equal(grant(), null);
 });
 
+test('마우스가 있는 모니터의 ID를 찾아 한 번만 허용하고 복사가 끝날 때 창 보호를 복구한다', async () => {
+  const { frame, select, grant, finish, panel } = setupPanel();
+  own.setContentProtection.mock.resetCalls();
+  assert.equal(await select({}, 'screen'), false);
+  const id = await select(frame, 'screen');
+  assert.deepEqual(getSources.mock.calls.at(-1).arguments[0], {
+    types: ['screen'],
+    thumbnailSize: { width: 0, height: 0 },
+  });
+  assert.equal(grant().video.id, 'screen:1:0');
+  assert.equal(grant(), null);
+  const changes = () => own.setContentProtection.mock.calls.map((call) => call.arguments[0]);
+  assert.deepEqual(changes(), [true]);
+  finish(frame, id);
+  assert.deepEqual(changes(), [true, false]);
+  await select(frame, 'screen');
+  finish(frame, id);
+  assert.deepEqual(changes(), [true, false, true]);
+  panel.emit('hide');
+  assert.deepEqual(changes(), [true, false, true, false]);
+  assert.equal(grant(), null);
+});
+
+test('여러 모니터에서 대상 ID를 찾을 수 없으면 다른 화면을 캡처하지 않는다', async () => {
+  const { frame, select, grant } = setupPanel();
+  getSources.mock.mockImplementationOnce(async () => [{ id: 'screen:0:0', display_id: '' }]);
+  assert.equal(await select(frame, 'screen'), false);
+  assert.equal(grant(), null);
+});
+
+test('화면 권한 요청이 실패해도 창 제외를 해제한다', async (t) => {
+  const finish = t.mock.fn();
+  globalThis.window = { windowCapture: { select: async () => 4, finish } };
+  navigator.mediaDevices = {
+    getDisplayMedia: async () => {
+      throw new Error('거절');
+    },
+  };
+  await assert.rejects(captureFrame('screen', {}, new AbortController().signal), /거절/);
+  assert.deepEqual(finish.mock.calls[0].arguments, [4]);
+});
+
 test('프레임을 가져오는 중 창을 닫아도 트랙과 이미지가 해제되고 화면에 그리지 않는다', async (t) => {
   const abort = new AbortController();
   const track = { stop: t.mock.fn() };
@@ -85,7 +152,8 @@ test('프레임을 가져오는 중 창을 닫아도 트랙과 이미지가 해�
   const canvas = { getContext: () => ({ drawImage }) };
   const waiting = Promise.withResolvers();
   const started = Promise.withResolvers();
-  globalThis.window = { windowCapture: { select: async () => true } };
+  const finish = t.mock.fn();
+  globalThis.window = { windowCapture: { select: async () => 1, finish } };
   navigator.mediaDevices = {
     getDisplayMedia: async (options) => {
       assert.deepEqual(options, { video: true, audio: false });
@@ -98,7 +166,7 @@ test('프레임을 가져오는 중 창을 닫아도 트랙과 이미지가 해�
       return waiting.promise;
     }
   };
-  const pending = captureWindow(target, canvas, abort.signal);
+  const pending = captureFrame(target, canvas, abort.signal);
   await started.promise;
   abort.abort();
   assert.equal(track.stop.mock.callCount(), 1);
@@ -106,4 +174,5 @@ test('프레임을 가져오는 중 창을 닫아도 트랙과 이미지가 해�
   await assert.rejects(pending, { name: 'AbortError' });
   assert.equal(drawImage.mock.callCount(), 0);
   assert.equal(frame.close.mock.callCount(), 1);
+  assert.equal(finish.mock.callCount(), 1);
 });

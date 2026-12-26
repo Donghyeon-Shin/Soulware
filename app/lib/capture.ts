@@ -1,22 +1,25 @@
-import type { CaptureWindow } from '../../src/computerUse/capture';
+import type { CaptureTarget } from '../../src/computerUse/capture';
 
-// Window Capture 기능
-export async function captureWindow(
-  target: CaptureWindow,
+// 전체 화면과 개별 창 모두 한 프레임만 복사
+export async function captureFrame(
+  target: CaptureTarget,
   canvas: HTMLCanvasElement,
   cancelled: AbortSignal,
 ) {
   const signal = AbortSignal.any([cancelled, AbortSignal.timeout(8000)]);
   signal.throwIfAborted();
-  if (!(await window.windowCapture?.select(target))) {
-    throw new DOMException('선택한 창을 찾을 수 없어요.', 'NotFoundError');
+  const capture = window.windowCapture;
+  const id = await capture?.select(target);
+  if (!capture || !id) {
+    throw new DOMException('선택한 화면을 찾을 수 없어요.', 'NotFoundError');
   }
-  signal.throwIfAborted();
-  const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
-  const stop = () => stream.getTracks().forEach((track) => track.stop());
-  signal.addEventListener('abort', stop, { once: true });
+  let stream: MediaStream | undefined;
+  const stop = () => stream?.getTracks().forEach((track) => track.stop());
   let frame: ImageBitmap | undefined;
   try {
+    signal.throwIfAborted();
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+    signal.addEventListener('abort', stop, { once: true });
     signal.throwIfAborted();
     frame = await new ImageCapture(stream.getVideoTracks()[0]).grabFrame();
     signal.throwIfAborted();
@@ -29,5 +32,6 @@ export async function captureWindow(
     frame?.close();
     signal.removeEventListener('abort', stop);
     stop();
+    await capture.finish(id);
   }
 }

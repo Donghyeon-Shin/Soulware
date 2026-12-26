@@ -4,6 +4,7 @@ import {
   BellRing,
   Bot,
   Camera,
+  ChevronDown,
   ChevronRight,
   MessageSquareText,
   Trash2,
@@ -58,7 +59,7 @@ export default function DebugPanel({
   const [showChat, setShowChat] = useState(false);
   const [checkingCodex, setCheckingCodex] = useState(false);
   const [previewing, setPreviewing] = useState(false);
-  const [showCapture, setShowCapture] = useState(false);
+  const [captureMode, setCaptureMode] = useState<'screen' | 'window'>();
   const log = useLogScroll(!showChat, events);
   const chat = useLogScroll(showChat, transcript);
 
@@ -111,18 +112,33 @@ export default function DebugPanel({
         </button>
         <div className='ml-auto flex items-center gap-2'>
           {import.meta.env.DEV && !showChat && (
-            <Button
-              id='preview-capture'
-              variant='outline'
-              size='icon-sm'
-              className='size-7'
-              title='화면 캡처 미리보기'
-              aria-label='화면 캡처 미리보기'
-              disabled={!window.windowCapture}
-              onClick={() => setShowCapture(true)}
-            >
-              <Camera className='size-3.5' />
-            </Button>
+            <div className='flex'>
+              <Button
+                id='preview-capture'
+                variant='outline'
+                size='icon-sm'
+                className='size-7 rounded-r-none'
+                title='전체 화면 캡처 (마우스가 있는 모니터)'
+                aria-label='전체 화면 캡처'
+                disabled={!window.windowCapture}
+                onClick={() => setCaptureMode('screen')}
+              >
+                <Camera className='size-3.5' />
+              </Button>
+              <Button
+                id='preview-window'
+                variant='outline'
+                size='icon-sm'
+                className='h-7 w-5 rounded-l-none border-l-0'
+                title='개별 창 선택'
+                aria-label='개별 창 선택'
+                aria-haspopup='dialog'
+                disabled={!window.windowCapture}
+                onClick={() => setCaptureMode('window')}
+              >
+                <ChevronDown className='size-3.5' />
+              </Button>
+            </div>
           )}
           {import.meta.env.DEV && !showChat && (
             <Button
@@ -166,8 +182,12 @@ export default function DebugPanel({
           </Button>
         </div>
       </nav>
-      {import.meta.env.DEV && showCapture && (
-        <CapturePreview onClose={() => setShowCapture(false)} onEvent={onEvent} />
+      {import.meta.env.DEV && captureMode && (
+        <CapturePreview
+          mode={captureMode}
+          onClose={() => setCaptureMode(undefined)}
+          onEvent={onEvent}
+        />
       )}
       <div
         id='log'

@@ -1,26 +1,32 @@
 import { useEffect, useRef, useState } from 'react';
-import { AppWindow, Camera, RefreshCw, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { AppWindow, Camera, Monitor, RefreshCw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { Button } from '~/components/ui/button';
-import { captureWindow } from '~/lib/capture';
-import type { CaptureWindow } from '../../../src/computerUse/capture';
+import { captureFrame } from '~/lib/capture';
+import type { CaptureTarget, CaptureWindow } from '../../../src/computerUse/capture';
 
 type CapturePreviewProps = {
+  mode: 'screen' | 'window';
   onClose: () => void;
   onEvent: (message: string) => void;
 };
 
-export default function CapturePreview({ onClose, onEvent }: CapturePreviewProps) {
+export default function CapturePreview({ mode, onClose, onEvent }: CapturePreviewProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const capture = useRef<AbortController | null>(null);
   const [windows, setWindows] = useState<CaptureWindow[]>([]);
-  const [preview, setPreview] = useState<CaptureWindow>();
+  const [target, setTarget] = useState<CaptureTarget | undefined>(
+    mode === 'screen' ? 'screen' : undefined,
+  );
   const [zoom, setZoom] = useState(false);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const screen = target === 'screen';
+  const preview = target && !busy && !error;
+  const name = screen ? '전체 화면' : target?.name;
 
   async function refresh() {
-    setPreview(undefined);
+    setTarget(undefined);
     if (canvas.current) canvas.current.width = 0;
     setBusy('열려 있는 창을 찾고 있어요.');
     setError('');
@@ -36,7 +42,8 @@ export default function CapturePreview({ onClose, onEvent }: CapturePreviewProps
 
   useEffect(() => {
     dialog.current?.showModal();
-    void refresh();
+    if (mode === 'screen') void take('screen');
+    else void refresh();
     function closeWhenHidden() {
       if (document.hidden) dialog.current?.close();
     }
@@ -47,22 +54,30 @@ export default function CapturePreview({ onClose, onEvent }: CapturePreviewProps
     };
   }, []);
 
-  async function take(target: CaptureWindow) {
+  async function take(next: CaptureTarget) {
     const image = canvas.current;
     if (!image || busy) return;
     const controller = new AbortController();
     capture.current = controller;
-    setBusy('선택한 창을 캡처하고 있어요.');
+    setTarget(next);
+    setBusy(next === 'screen' ? '전체 화면을 캡처하고 있어요.' : '선택한 창을 캡처하고 있어요.');
     setError('');
     setZoom(false);
     try {
-      await captureWindow(target, image, controller.signal);
-      setPreview(target);
-      onEvent(`화면 캡처 · 미리보기 완료 (${image.width} × ${image.height})`);
+      await captureFrame(next, image, controller.signal);
+      onEvent(
+        `${next === 'screen' ? '전체 화면' : '개별 창'} 캡처 · 미리보기 완료 (${image.width} × ${image.height})`,
+      );
     } catch (reason) {
       if (controller.signal.aborted) return;
-      setPreview(undefined);
       image.width = 0;
+      if (next === 'screen') {
+        setError(
+          '마우스가 있는 모니터를 캡처하지 못했어요. 다시 시도하거나 개별 창을 선택해 주세요.',
+        );
+        return;
+      }
+      setTarget(undefined);
       setError(
         reason instanceof DOMException && reason.name === 'NotFoundError'
           ? '창이 닫혔거나 제목이 바뀌었어요. 목록을 새로고침해 주세요.'
@@ -85,15 +100,24 @@ export default function CapturePreview({ onClose, onEvent }: CapturePreviewProps
         <header className='flex items-center gap-2.5 border-b border-border py-3 pr-3 pl-5'>
           <Camera className='text-primary' />
           <h2 id='capture-title' className='mr-auto text-base font-semibold'>
-            {preview ? '캡처 미리보기' : '캡처할 창 선택'}
+            {target ? '캡처 미리보기' : '캡처할 창 선택'}
           </h2>
+          <Button
+            variant='outline'
+            size='sm'
+            disabled={!!busy}
+            onClick={() => (screen ? refresh() : take('screen'))}
+          >
+            {screen ? <AppWindow /> : <Monitor />}
+            {screen ? '개별 창' : '전체 화면'}
+          </Button>
           <Button
             variant='ghost'
             size='icon-sm'
             disabled={!!busy}
-            aria-label={preview ? '다시 캡처' : '창 목록 새로고침'}
-            title={preview ? '다시 캡처' : '창 목록 새로고침'}
-            onClick={() => (preview ? take(preview) : refresh())}
+            aria-label={target ? '다시 캡처' : '창 목록 새로고침'}
+            title={target ? '다시 캡처' : '창 목록 새로고침'}
+            onClick={() => (target ? take(target) : refresh())}
           >
             <RefreshCw className={busy ? 'animate-spin' : ''} />
           </Button>
@@ -117,7 +141,7 @@ export default function CapturePreview({ onClose, onEvent }: CapturePreviewProps
               {error}
             </p>
           )}
-          {!busy && !preview && (
+          {!busy && !target && (
             <div className='space-y-1'>
               {!windows.length && !error && (
                 <p className='py-5 text-center'>캡처할 수 있는 창이 없어요.</p>
@@ -139,20 +163,20 @@ export default function CapturePreview({ onClose, onEvent }: CapturePreviewProps
             </div>
           )}
           <div
-            hidden={!preview || !!busy}
+            hidden={!preview}
             className='max-h-[50vh] overflow-auto rounded-lg border border-border bg-background'
           >
             <canvas
               ref={canvas}
-              aria-label='선택한 창의 캡처 이미지'
+              aria-label='캡처 이미지'
               className={zoom ? 'block max-w-none' : 'mx-auto block max-h-[48vh] max-w-full'}
             />
           </div>
-          {preview && !busy && (
+          {preview && (
             <div className='flex items-center gap-2'>
               <div className='min-w-0 flex-1'>
-                <p title={preview.name} className='truncate text-foreground'>
-                  {preview.name}
+                <p title={name} className='truncate text-foreground'>
+                  {name}
                 </p>
                 <p className='mt-1 text-xs text-muted-foreground'>
                   {canvas.current?.width} × {canvas.current?.height} px
@@ -161,14 +185,17 @@ export default function CapturePreview({ onClose, onEvent }: CapturePreviewProps
               <Button size='sm' variant='outline' onClick={() => setZoom(!zoom)}>
                 {zoom ? <ZoomOut /> : <ZoomIn />} {zoom ? '창에 맞춤' : '원본 크기'}
               </Button>
-              <Button size='sm' onClick={refresh}>
-                다른 창
-              </Button>
+              {!screen && (
+                <Button size='sm' onClick={refresh}>
+                  다른 창
+                </Button>
+              )}
             </div>
           )}
         </div>
         <p className='border-t border-border px-5 py-3 text-xs text-muted-foreground'>
-          선택한 창만 한 번 캡처해요. 파일로 저장하거나 외부로 전송하지 않아요.
+          {screen ? '마우스가 있는 모니터 한 대를' : '선택한 창만'} 한 번 캡처해요. 저장하거나
+          전송하지 않아요.
         </p>
       </div>
     </dialog>
