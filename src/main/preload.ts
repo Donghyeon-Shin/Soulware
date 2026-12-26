@@ -53,6 +53,8 @@ const codex = {
 
 // 모니터 또는 개별 창 캡처
 const windowCapture = {
+  previewEffect: (play: boolean): Promise<'done' | 'stopped' | 'busy'> =>
+    ipcRenderer.invoke('computer-use:preview', play),
   list: (): Promise<CaptureWindow[]> => ipcRenderer.invoke('capture:list'),
   select: (target: CaptureTarget): Promise<number | false> =>
     ipcRenderer.invoke('capture:select', target),

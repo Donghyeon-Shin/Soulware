@@ -16,6 +16,7 @@ import { askInWindow } from '../codex/approval';
 import { setupScreenAnalysis } from '../computerUse/analyze';
 import { setupWindowCapture } from '../computerUse/capture';
 import { setupInput } from '../computerUse/click';
+import { createInputEffect } from '../computerUse/effect';
 import { createTaskManager } from '../task';
 import { analyzeTask } from '../task/analyze';
 import { codexReport, startCodexTask } from '../task/codex';
@@ -107,11 +108,18 @@ app.whenReady().then(() => {
 
   let captureReady = () => false;
   if (!app.isPackaged && devURL) {
+    const effect = createInputEffect(win, pageURL, (point) => avatar.setPointingTarget(point));
+    ipc.handle('computer-use:preview', (event, play: unknown) => {
+      if (!isAppFrame(event) || !win.isVisible() || win.isMinimized() || typeof play !== 'boolean')
+        return 'stopped';
+      return effect.previewEffect(play);
+    });
     const capture = setupWindowCapture(win, pageURL, isAppFrame, (id, display) => {
       inputs.captured(id, display);
+      if (display) effect.prepare();
     });
     captureReady = capture.ready;
-    const inputs = setupInput(win, isAppFrame, capture.recapture);
+    const inputs = setupInput(win, isAppFrame, capture.recapture, effect.start);
     setupScreenAnalysis(win, openai, isAppFrame, inputs);
 
     // Codex 승인 미리보기에는 고정된 예시만 표시하고, 서버에 명령을 보내지 않음.

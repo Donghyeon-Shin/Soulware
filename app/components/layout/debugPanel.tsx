@@ -7,6 +7,8 @@ import {
   ChevronDown,
   ChevronRight,
   MessageSquareText,
+  MousePointerClick,
+  Square,
   Trash2,
   UserRound,
 } from 'lucide-react';
@@ -59,6 +61,7 @@ export default function DebugPanel({
   const [showChat, setShowChat] = useState(false);
   const [checkingCodex, setCheckingCodex] = useState(false);
   const [previewing, setPreviewing] = useState(false);
+  const [testingEffect, setTestingEffect] = useState(false);
   const [captureMode, setCaptureMode] = useState<'screen' | 'window'>();
   const log = useLogScroll(!showChat, events);
   const chat = useLogScroll(showChat, transcript);
@@ -88,19 +91,35 @@ export default function DebugPanel({
     }
   }
 
+  async function previewEffect() {
+    const capture = window.windowCapture;
+    if (!capture) return;
+    if (testingEffect) return capture.previewEffect(false);
+    setTestingEffect(true);
+    try {
+      const result = await capture.previewEffect(true);
+      const labels = { done: '완료', stopped: '중지', busy: '이미 실행 중' };
+      onEvent(`Computer Use 효과 테스트 · ${labels[result]}`);
+    } catch {
+      onEvent('Computer Use 효과를 표시하지 못했어요.');
+    } finally {
+      setTestingEffect(false);
+    }
+  }
+
   return (
     <section
       className='grid grid-rows-[49px_1fr] border-t border-border bg-card px-6.5 text-card-foreground'
       aria-label='Debug Panel'
     >
-      <nav className='flex items-center gap-3 border-b border-border min-[480px]:gap-5'>
+      <nav className='flex items-center gap-2.5 border-b border-border whitespace-nowrap min-[630px]:gap-5'>
         <button
           id='events'
           className='history-tab'
           aria-pressed={!showChat}
           onClick={() => setShowChat(false)}
         >
-          <Activity /> 이벤트
+          <Activity className='hidden min-[550px]:inline' /> 이벤트
         </button>
         <button
           id='captions'
@@ -108,9 +127,38 @@ export default function DebugPanel({
           aria-pressed={showChat}
           onClick={() => setShowChat(true)}
         >
-          <MessageSquareText /> 대화 기록
+          <MessageSquareText className='hidden min-[550px]:inline' /> 대화 기록
         </button>
-        <div className='ml-auto flex items-center gap-2'>
+        <div className='ml-auto flex items-center gap-1 min-[510px]:gap-1.5'>
+          {import.meta.env.DEV && !showChat && (
+            <Button
+              id='preview-effect'
+              variant={testingEffect ? 'secondary' : 'outline'}
+              size='sm'
+              className='h-7 w-15 gap-1 px-2 text-xs transition-colors has-[>svg]:px-2 min-[490px]:w-25'
+              title={
+                testingEffect
+                  ? '효과 테스트 중지 (Esc)'
+                  : '캡처나 실제 입력 없이 커서 효과와 손가락 모션 미리보기'
+              }
+              aria-label={testingEffect ? '효과 테스트 중지' : '효과 테스트'}
+              disabled={!window.windowCapture}
+              onClick={previewEffect}
+            >
+              {testingEffect ? (
+                <Square className='size-3 fill-current' />
+              ) : (
+                <MousePointerClick className='size-3.5' />
+              )}
+              {testingEffect ? (
+                '중지'
+              ) : (
+                <span>
+                  효과<span className='hidden min-[490px]:inline'> 테스트</span>
+                </span>
+              )}
+            </Button>
+          )}
           {import.meta.env.DEV && !showChat && (
             <div className='flex'>
               <Button
@@ -120,7 +168,7 @@ export default function DebugPanel({
                 className='size-7 rounded-r-none'
                 title='전체 화면 캡처 (마우스가 있는 모니터)'
                 aria-label='전체 화면 캡처'
-                disabled={!window.windowCapture}
+                disabled={testingEffect || !window.windowCapture}
                 onClick={() => setCaptureMode('screen')}
               >
                 <Camera className='size-3.5' />
@@ -133,7 +181,7 @@ export default function DebugPanel({
                 title='개별 창 선택'
                 aria-label='개별 창 선택'
                 aria-haspopup='dialog'
-                disabled={!window.windowCapture}
+                disabled={testingEffect || !window.windowCapture}
                 onClick={() => setCaptureMode('window')}
               >
                 <ChevronDown className='size-3.5' />
@@ -152,7 +200,7 @@ export default function DebugPanel({
               onClick={previewApproval}
             >
               <BellRing className='size-3.5' />
-              <span className='hidden min-[490px]:inline'>승인 테스트</span>
+              <span className='hidden min-[620px]:inline'>승인 테스트</span>
             </Button>
           )}
           {!showChat && (
@@ -165,7 +213,13 @@ export default function DebugPanel({
               disabled={checkingCodex || !window.codex}
               onClick={checkCodex}
             >
-              {checkingCodex ? '확인 중…' : 'Codex 확인'}
+              {checkingCodex ? (
+                '확인 중…'
+              ) : (
+                <span>
+                  Codex<span className='hidden min-[470px]:inline'> 확인</span>
+                </span>
+              )}
             </Button>
           )}
           <Button

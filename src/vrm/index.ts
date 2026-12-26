@@ -14,8 +14,11 @@ protocol.registerSchemesAsPrivileged([
 function trackCursor(win: BrowserWindow, pageURL: string, getBounds: () => Electron.Rectangle) {
   const updateRing = createPointingRing(win, pageURL);
   let last: Electron.Point | undefined;
+  let target: Electron.Point | null = null;
+  let lastTarget: Electron.Point | null = null;
   win.webContents.on('did-finish-load', () => {
     last = undefined;
+    lastTarget = null;
   });
 
   const timer = setInterval(() => {
@@ -30,15 +33,27 @@ function trackCursor(win: BrowserWindow, pageURL: string, getBounds: () => Elect
     if (!bounds.width || !bounds.height) return updateRing();
     // 마우스가 정지해 있어도 가리키는 대상이나 창 위치는 바뀔 수 있다.
     updateRing(cursor, bounds);
-    const x = (cursor.x - bounds.x) / bounds.width;
-    const y = (cursor.y - bounds.y) / bounds.height;
-    if (last?.x === x && last.y === y) return;
+    const relative = (point: Electron.Point) => ({
+      x: (point.x - bounds.x) / bounds.width,
+      y: (point.y - bounds.y) / bounds.height,
+    });
+    // Computer Use의 목표는 실제 커서와 별개로 창 이동과 크기 변경을 반영한다.
+    const nextTarget = target && relative(target);
+    if (lastTarget?.x !== nextTarget?.x || lastTarget?.y !== nextTarget?.y) {
+      lastTarget = nextTarget;
+      win.webContents.send('vrm:pointing-target', nextTarget);
+    }
 
-    last = { x, y };
+    const position = relative(cursor);
+    if (last?.x === position.x && last.y === position.y) return;
+    last = position;
     win.webContents.send('vrm:cursor', last);
   }, 1000 / 30);
 
   win.once('closed', () => clearInterval(timer));
+  return (point: Electron.Point | null) => {
+    target = point;
+  };
 }
 
 export function createVrmWindow(mode: 'desktop' | 'preview', voicePanel?: BrowserWindow) {
@@ -81,7 +96,7 @@ export function createVrmWindow(mode: 'desktop' | 'preview', voicePanel?: Browse
     : () => win.getContentBounds();
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event) => event.preventDefault());
-  trackCursor(win, page.href, getBounds);
+  const setPointingTarget = trackCursor(win, page.href, getBounds);
   win.loadURL(page.href);
-  return win;
+  return Object.assign(win, { setPointingTarget });
 }

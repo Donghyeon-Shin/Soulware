@@ -99,7 +99,14 @@ function setup(t, context) {
     display,
     frame: { id: 4, width: 120, height: 90, rgba: new ArrayBuffer(120 * 90 * 4) },
   }));
-  const clicks = setupInput(panel, (event) => event === frame, recapture);
+  const effect = {
+    move: t.mock.fn(),
+    // 종료 시점에 이미 전송 또는 재캡처가 일어났는지 확인한다.
+    releaseEscape: t.mock.fn(() => send.mock.callCount()),
+    end: t.mock.fn(() => recapture.mock.callCount()),
+  };
+  const startEffect = t.mock.fn(() => effect);
+  const clicks = setupInput(panel, (event) => event === frame, recapture, startEffect);
   clicks.captured(3, display);
   const prepare = (first = action, ...rest) =>
     clicks.prepare(3, new ArrayBuffer(0), [first, ...rest], undefined, context);
@@ -108,6 +115,8 @@ function setup(t, context) {
     clicks,
     prepare,
     recapture,
+    startEffect,
+    effect,
     run: execute,
     execute: async (sender, id, kind = 'pointer', index) =>
       (await execute(sender, id, kind, index)).message,
@@ -145,6 +154,36 @@ async function advanceInput(t) {
   await Promise.resolve();
   t.mock.timers.tick(150);
 }
+
+winTest('실행 대기 중 전역 Esc로 취소하면 입력과 재캡처 없이 효과만 닫는다', async (t) => {
+  const { prepare, execute, startEffect, effect, recapture } = setup(t);
+  const offer = await prepare();
+  assert.equal(startEffect.mock.callCount(), 0);
+  const result = execute(frame, offer.id);
+  const [id, pointer, keyboard, stop] = startEffect.mock.calls[0].arguments;
+  assert.equal(id, display.id);
+  assert.deepEqual(pointer, { type: 'click', path: [{ x: -60, y: 45 }] });
+  assert.equal(keyboard, false);
+  stop();
+  await advanceInput(t);
+  assert.match(await result, /취소/);
+  assert.equal(effect.end.mock.callCount(), 1);
+  assert.deepEqual(effect.end.mock.calls[0].arguments, [false]);
+  assert.equal(send.mock.callCount(), 0);
+  assert.equal(recapture.mock.callCount(), 0);
+});
+
+winTest('키보드 효과는 좌표 없이 표시하고 Esc 전송 전에 중지 단축키를 해제한다', async (t) => {
+  const { prepare, execute, startEffect, effect } = setup(t);
+  const offer = await prepare({ type: 'keypress', keys: ['ESC'] });
+  const result = execute(frame, offer.id, 'keyboard', 0);
+  assert.deepEqual(startEffect.mock.calls[0].arguments.slice(0, 3), [display.id, undefined, true]);
+  await advanceInput(t);
+  assert.match(await result, /보냈어요/);
+  assert.equal(effect.releaseEscape.mock.callCount(), 1);
+  assert.equal(effect.releaseEscape.mock.calls[0].result, 0);
+  assert.equal(send.mock.callCount(), 1);
+});
 
 winTest('더블 클릭은 한 좌표에서 두 번 누르고 떼며 키보드 동작은 묶지 않는다', async (t) => {
   const { prepare, execute, recapture } = setup(t);
@@ -232,7 +271,7 @@ winTest('스크롤할 창을 활성화하는 동안 모니터 배율이 바뀌�
 });
 
 winTest('드래그는 음수 모니터에서 시작점부터 중간점과 끝점까지 이동한 후 해제한다', async (t) => {
-  const { panel, prepare, execute, recapture } = setup(t);
+  const { panel, prepare, execute, recapture, effect } = setup(t);
   const offer = await prepare(drag, textAction);
   assert.ok(offer.id);
   assert.equal(offer.keyboard, undefined);
@@ -246,6 +285,13 @@ winTest('드래그는 음수 모니터에서 시작점부터 중간점과 끝점
   await Promise.resolve();
   t.mock.timers.tick(80);
   assert.match(await result, /드래그/);
+  assert.deepEqual(
+    effect.move.mock.calls.map((call) => call.arguments[0]),
+    [-73, -47, -20].map((x) => ({ x, y: 45 })),
+  );
+  assert.equal(effect.end.mock.callCount(), 1);
+  assert.deepEqual(effect.end.mock.calls[0].arguments, [true]);
+  assert.equal(effect.end.mock.calls[0].result, 0);
   assert.deepEqual(
     mouseEvents().map((m) => m.flags),
     [0xc001, 2, 0xc001, 0xc001, 0xc001, 4],
@@ -265,7 +311,7 @@ winTest('드래그는 음수 모니터에서 시작점부터 중간점과 끝점
 
 for (const mode of ['중지', 'Esc', '포커스 상실', '전송 실패']) {
   winTest('드래그 도중 ' + mode + ' 시 버튼을 해제하고 패널을 복원한다', async (t) => {
-    const { panel, clicks, prepare, execute } = setup(t);
+    const { panel, clicks, prepare, execute, effect, recapture } = setup(t);
     const result = execute(frame, (await prepare(drag)).id);
     t.mock.timers.tick(800);
     await Promise.resolve();
@@ -276,6 +322,10 @@ for (const mode of ['중지', 'Esc', '포커스 상실', '전송 실패']) {
     if (mode === '전송 실패') send.mock.mockImplementationOnce(() => 0);
     t.mock.timers.tick(16);
     assert.match(await result, /취소|완료하지 못했어요/);
+    assert.equal(effect.move.mock.callCount(), 0);
+    assert.equal(effect.end.mock.callCount(), 1);
+    assert.deepEqual(effect.end.mock.calls[0].arguments, [false]);
+    assert.equal(recapture.mock.callCount(), 0);
     assert.equal(mouseEvents().at(-1).flags, 4);
     assert.equal(panel.setIgnoreMouseEvents.mock.calls.at(-1).arguments[0], false);
   });

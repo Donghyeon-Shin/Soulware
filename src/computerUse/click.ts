@@ -5,9 +5,12 @@ import type {
   ResponseComputerToolCall,
 } from 'openai/resources/responses/responses';
 import { listWindows, type ScreenFrame, type setupWindowCapture } from './capture.ts';
+import type { createInputEffect } from './effect.ts';
 import { createWindowsKeyboard, keyboardLabel } from './windowsKeyboard.ts';
 import { createWindowsMouse, type PointerAction } from './windowsMouse.ts';
 import { createWindowsTarget, type WindowTarget } from './windowsTarget.ts';
+
+type StartEffect = ReturnType<typeof createInputEffect>['start'];
 
 export type InputOffer =
   | { id: number; title: string; keyboard?: string }
@@ -164,6 +167,7 @@ export function setupInput(
   panel: BrowserWindow,
   isAppFrame: (event: IpcMainInvokeEvent) => boolean,
   recapture: ReturnType<typeof setupWindowCapture>['recapture'],
+  startEffect?: StartEffect,
 ) {
   const contents = panel.webContents;
   let windows: ReturnType<typeof createWindowsTarget> | undefined;
@@ -303,6 +307,7 @@ export function setupInput(
       const controller = new AbortController();
       running = controller;
       const stop = () => controller.abort();
+      let effect: ReturnType<StartEffect>;
       let restorePanel: (() => void) | undefined;
       let sentMessage = '';
       const sent: ComputerAction[] = [];
@@ -313,8 +318,12 @@ export function setupInput(
         }
       };
       try {
+        const problem = captureProblem(pending.capture);
+        if (problem) return { message: problem };
         panel.once('blur', stop);
+        panel.once('minimize', stop);
         contents.on('before-input-event', escape);
+        effect = startEffect?.(pending.capture.display.id, pointer, kind === 'keyboard', stop);
         await timers.setTimeout(800, undefined, { signal: controller.signal });
         if (
           controller.signal.aborted ||
@@ -361,7 +370,7 @@ export function setupInput(
           const name = pointerNames[pointer.type];
           const active = () =>
             !!windows?.isForeground(target) && isAppFrame(event) && panel.isVisible();
-          if (!(await mouse?.run(pointer, controller.signal, active)))
+          if (!(await mouse?.run(pointer, controller.signal, active, effect?.move)))
             return { message: `${name} 입력을 완료하지 못했어요. 다시 캡처해 주세요.` };
           // 모델에는 Windows 물리 좌표로 변환하기 전의 캡처 좌표를 전달
           sent.push(pending.first);
@@ -373,6 +382,8 @@ export function setupInput(
         if (kind === 'keyboard' && pending.keyboard) {
           await timers.setTimeout(150, undefined, { signal: controller.signal });
           if (!isAppFrame(event) || !panel.isVisible()) return { message: sentMessage || stopped };
+          // 앱이 직접 보내는 Esc 단축키를 중지 요청으로 가로채지 않게 설정
+          effect?.releaseEscape();
           let error;
           if (!windows.hasFocus(target))
             error = '대상 창의 포커스를 확인하지 못해 키보드 입력을 중단했어요.';
@@ -393,6 +404,8 @@ export function setupInput(
         }
         restorePanel?.();
         restorePanel = undefined;
+        effect?.end(true);
+        effect = undefined;
         const next = await recapture(pending.capture.display.id, controller.signal);
         if (!next || controller.signal.aborted || !isAppFrame(event) || !panel.isVisible())
           return { message: sentMessage, frame: null };
@@ -412,8 +425,10 @@ export function setupInput(
       } finally {
         running = undefined;
         panel.removeListener('blur', stop);
+        panel.removeListener('minimize', stop);
         contents.removeListener('before-input-event', escape);
         restorePanel?.();
+        effect?.end(false);
       }
     },
   );

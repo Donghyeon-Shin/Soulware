@@ -65,7 +65,12 @@ export function createWindowsMouse() {
     return false;
   }
 
-  async function run(action: PointerAction, signal: AbortSignal, stillActive: () => boolean) {
+  async function run(
+    action: PointerAction,
+    signal: AbortSignal,
+    stillActive: () => boolean,
+    onDrag?: (point: Point) => void,
+  ) {
     if (signal.aborted || keyState(1) < 0 || otherKeyHeld() || metric(23)) return false;
     const clip = new Int32Array(4);
     if (!getClip(clip)) return false;
@@ -91,9 +96,11 @@ export function createWindowsMouse() {
         return false;
       let released = false;
       try {
-        for (const step of moves.slice(1)) {
+        for (let i = 1; i < moves.length; i++) {
           await timers.setTimeout(16, undefined, { signal });
-          if (otherKeyHeld() || !stillActive() || send(1, [step], input.size) !== 1) return false;
+          if (otherKeyHeld() || !stillActive() || send(1, [moves[i]], input.size) !== 1)
+            return false;
+          onDrag?.(action.path[i]);
         }
       } finally {
         // 중단, 포커스 상실, 일부 전송 실패 시에도 버튼을 놓는다.
