@@ -15,6 +15,7 @@ import { checkCodexLogin } from '../codex';
 import { askInWindow } from '../codex/approval';
 import { setupScreenAnalysis } from '../computerUse/analyze';
 import { setupWindowCapture } from '../computerUse/capture';
+import { setupClick } from '../computerUse/click';
 import { createTaskManager } from '../task';
 import { analyzeTask } from '../task/analyze';
 import { codexReport, startCodexTask } from '../task/codex';
@@ -104,8 +105,11 @@ app.whenReady().then(() => {
   win.webContents.on('render-process-gone', () => codexCheck?.abort());
   win.once('closed', () => codexCheck?.abort());
 
+  let captureReady = () => false;
   if (!app.isPackaged && devURL) {
-    setupScreenAnalysis(win, openai, isAppFrame);
+    const clicks = setupClick(win, isAppFrame);
+    captureReady = setupWindowCapture(win, pageURL, isAppFrame, clicks.captured);
+    setupScreenAnalysis(win, openai, isAppFrame, clicks);
 
     // Codex 승인 미리보기에는 고정된 예시만 표시하고, 서버에 명령을 보내지 않음.
     let preview: AbortController | undefined;
@@ -260,8 +264,6 @@ app.whenReady().then(() => {
   win.webContents.on('render-process-gone', disconnectLive);
 
   // 개발 패널에서 선택한 화면의 영상 한 번과 기존 마이크 권한만 허용
-  const captureReady =
-    !app.isPackaged && devURL ? setupWindowCapture(win, pageURL, isAppFrame) : () => false;
   session.setPermissionCheckHandler(
     (sender, permission, _origin, details) =>
       sender === win.webContents &&

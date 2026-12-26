@@ -1,6 +1,7 @@
 import type { ComputerAction, ResponseOutputItem } from 'openai/resources/responses/responses';
+import type { ClickOffer } from './click.ts';
 
-export type ActionPreview = { actions: ComputerAction[] } | { error: string };
+export type ActionPreview = { actions: ComputerAction[]; click?: ClickOffer } | { error: string };
 
 // Computer Use 동작 제안 Instructions
 export const actionInstructions = [

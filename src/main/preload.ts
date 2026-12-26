@@ -60,7 +60,13 @@ const windowCapture = {
     image: ArrayBuffer,
     question: string,
     mode: ScreenMode = 'describe',
-  ): Promise<ScreenAnalysis> => ipcRenderer.invoke('capture:analyze', image, question, mode),
+    captureId?: number,
+  ): Promise<ScreenAnalysis> =>
+    ipcRenderer.invoke('capture:analyze', image, question, mode, captureId),
+  clickOnce: async (id: number): Promise<string> => {
+    if (!navigator.userActivation.isActive) return '실행하려면 클릭 버튼을 직접 눌러 주세요.';
+    return ipcRenderer.invoke('capture:click-once', id);
+  },
   cancelAnalysis: () => ipcRenderer.send('capture:cancel-analysis'),
 };
 

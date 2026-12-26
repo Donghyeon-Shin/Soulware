@@ -59,7 +59,8 @@ function setupPanel() {
       },
     },
   });
-  const ready = setupWindowCapture(panel, frame.url, (event) => event === frame);
+  const captured = mock.fn();
+  const ready = setupWindowCapture(panel, frame.url, (event) => event === frame, captured);
   const list = handlers['capture:list'];
   const select = handlers['capture:select'];
   const grant = (overrides = {}) => {
@@ -72,7 +73,7 @@ function setupPanel() {
     );
     return granted;
   };
-  return { panel, frame, ready, list, select, grant, finish: handlers['capture:finish'] };
+  return { panel, frame, ready, list, select, grant, captured, finish: handlers['capture:finish'] };
 }
 
 test('개발 패널에서 선택한 외부 창의 영상만 한 번 허용한다', async (t) => {
@@ -103,7 +104,7 @@ test('개발 패널에서 선택한 외부 창의 영상만 한 번 허용한다
 });
 
 test('마우스가 있는 모니터의 ID를 찾아 한 번만 허용하고 복사가 끝날 때 창 보호를 복구한다', async () => {
-  const { frame, select, grant, finish, panel } = setupPanel();
+  const { frame, select, grant, finish, panel, captured } = setupPanel();
   own.setContentProtection.mock.resetCalls();
   assert.equal(await select({}, 'screen'), false);
   const id = await select(frame, 'screen');
@@ -112,6 +113,7 @@ test('마우스가 있는 모니터의 ID를 찾아 한 번만 허용하고 복�
     thumbnailSize: { width: 0, height: 0 },
   });
   assert.equal(grant().video.id, 'screen:1:0');
+  assert.deepEqual(captured.mock.calls.at(-1).arguments, [id, displays[1]]);
   assert.equal(grant(), null);
   const changes = () => own.setContentProtection.mock.calls.map((call) => call.arguments[0]);
   assert.deepEqual(changes(), [true]);

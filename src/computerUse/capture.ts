@@ -39,6 +39,7 @@ export function setupWindowCapture(
   panel: BrowserWindow,
   pageURL: string,
   isAppFrame: (event: IpcMainInvokeEvent) => boolean,
+  captured?: (id: number, display?: Electron.Display) => void,
 ) {
   const contents = panel.webContents;
   let selected: Electron.DesktopCapturerSource | undefined;
@@ -65,6 +66,7 @@ export function setupWindowCapture(
     if (target !== 'screen' && typeof target?.id !== 'string') return false;
     reset();
     const id = captureId;
+    captured?.(id);
     const source =
       target === 'screen'
         ? await cursorDisplay()
@@ -119,6 +121,10 @@ export function setupWindowCapture(
     )
       return grant(null);
     const video = selected;
+    if (captured && video?.id.startsWith('screen:')) {
+      const display = screen.getAllDisplays().find((item) => String(item.id) === video.display_id);
+      captured(captureId, display);
+    }
     // 권한은 한 번만 사용하고, 첫 프레임을 복사한 후에 창 제외를 해제.
     selected = undefined;
     clearTimeout(timeout);

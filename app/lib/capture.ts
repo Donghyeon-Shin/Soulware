@@ -28,6 +28,7 @@ export async function captureFrame(
     canvas.width = frame.width;
     canvas.height = frame.height;
     context.drawImage(frame, 0, 0);
+    return id;
   } finally {
     frame?.close();
     signal.removeEventListener('abort', stop);

@@ -24,7 +24,7 @@ export default function CapturePreview({ mode, onClose, onEvent }: CapturePrevie
   const [zoom, setZoom] = useState(false);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
-  const [size, setSize] = useState<{ width: number; height: number }>();
+  const [size, setSize] = useState<{ id: number; width: number; height: number }>();
   const [result, setResult] = useState<ScreenAnalysis>();
   const screen = target === 'screen';
   const name = screen ? '전체 화면' : target?.name;
@@ -72,9 +72,9 @@ export default function CapturePreview({ mode, onClose, onEvent }: CapturePrevie
     setError('');
     setZoom(false);
     try {
-      await captureFrame(next, image, controller.signal);
+      const id = await captureFrame(next, image, controller.signal);
       if (controller.signal.aborted) return;
-      setSize({ width: image.width, height: image.height });
+      setSize({ id, width: image.width, height: image.height });
       onEvent(
         `${next === 'screen' ? '전체 화면' : '개별 창'} 캡처 · 미리보기 완료 (${image.width} × ${image.height})`,
       );
@@ -214,7 +214,13 @@ export default function CapturePreview({ mode, onClose, onEvent }: CapturePrevie
           )}
         </div>
         {size ? (
-          <ScreenAnalysisPanel canvas={canvas} result={result} setResult={setResult} />
+          <ScreenAnalysisPanel
+            key={size.id}
+            captureId={size.id}
+            canvas={canvas}
+            result={result}
+            setResult={setResult}
+          />
         ) : (
           <p className='border-t border-border px-5 py-3 text-xs text-muted-foreground'>
             {screen ? '마우스가 있는 모니터 한 대를' : '선택한 창만'} 한 번 캡처해요. 캡처만 하면
