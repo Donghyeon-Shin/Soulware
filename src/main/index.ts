@@ -13,6 +13,7 @@ import { defaultExpression, isExpression } from '../../app/lib/status/expression
 import { isTaskContext } from '../../app/lib/transcript';
 import { checkCodexLogin } from '../codex';
 import { askInWindow } from '../codex/approval';
+import { setupScreenAnalysis } from '../computerUse/analyze';
 import { setupWindowCapture } from '../computerUse/capture';
 import { createTaskManager } from '../task';
 import { analyzeTask } from '../task/analyze';
@@ -103,8 +104,10 @@ app.whenReady().then(() => {
   win.webContents.on('render-process-gone', () => codexCheck?.abort());
   win.once('closed', () => codexCheck?.abort());
 
-  // 개발용 미리보기에는 고정된 예시만 표시한다. 서버에 명령을 보내지 않는다.
   if (!app.isPackaged && devURL) {
+    setupScreenAnalysis(win, openai, isAppFrame);
+
+    // Codex 승인 미리보기에는 고정된 예시만 표시하고, 서버에 명령을 보내지 않음.
     let preview: AbortController | undefined;
     ipc.handle('codex:preview-approval', async (event) => {
       if (!isAppFrame(event) || preview) return 'cancel';

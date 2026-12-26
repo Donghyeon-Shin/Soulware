@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { AppWindow, Camera, Monitor, RefreshCw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { Button } from '~/components/ui/button';
+import ScreenAnalysisPanel from './screenAnalysis';
 import { captureFrame } from '~/lib/capture';
 import type { CaptureTarget, CaptureWindow } from '../../../src/computerUse/capture';
 
@@ -21,11 +22,12 @@ export default function CapturePreview({ mode, onClose, onEvent }: CapturePrevie
   const [zoom, setZoom] = useState(false);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const [size, setSize] = useState<{ width: number; height: number }>();
   const screen = target === 'screen';
-  const preview = target && !busy && !error;
   const name = screen ? '전체 화면' : target?.name;
 
   async function refresh() {
+    setSize(undefined);
     setTarget(undefined);
     if (canvas.current) canvas.current.width = 0;
     setBusy('열려 있는 창을 찾고 있어요.');
@@ -59,12 +61,15 @@ export default function CapturePreview({ mode, onClose, onEvent }: CapturePrevie
     if (!image || busy) return;
     const controller = new AbortController();
     capture.current = controller;
+    setSize(undefined);
     setTarget(next);
     setBusy(next === 'screen' ? '전체 화면을 캡처하고 있어요.' : '선택한 창을 캡처하고 있어요.');
     setError('');
     setZoom(false);
     try {
       await captureFrame(next, image, controller.signal);
+      if (controller.signal.aborted) return;
+      setSize({ width: image.width, height: image.height });
       onEvent(
         `${next === 'screen' ? '전체 화면' : '개별 창'} 캡처 · 미리보기 완료 (${image.width} × ${image.height})`,
       );
@@ -163,7 +168,7 @@ export default function CapturePreview({ mode, onClose, onEvent }: CapturePrevie
             </div>
           )}
           <div
-            hidden={!preview}
+            hidden={!size}
             className='max-h-[50vh] overflow-auto rounded-lg border border-border bg-background'
           >
             <canvas
@@ -172,14 +177,14 @@ export default function CapturePreview({ mode, onClose, onEvent }: CapturePrevie
               className={zoom ? 'block max-w-none' : 'mx-auto block max-h-[48vh] max-w-full'}
             />
           </div>
-          {preview && (
+          {size && (
             <div className='flex items-center gap-2'>
               <div className='min-w-0 flex-1'>
                 <p title={name} className='truncate text-foreground'>
                   {name}
                 </p>
                 <p className='mt-1 text-xs text-muted-foreground'>
-                  {canvas.current?.width} × {canvas.current?.height} px
+                  {size.width} × {size.height} px
                 </p>
               </div>
               <Button size='sm' variant='outline' onClick={() => setZoom(!zoom)}>
@@ -193,10 +198,14 @@ export default function CapturePreview({ mode, onClose, onEvent }: CapturePrevie
             </div>
           )}
         </div>
-        <p className='border-t border-border px-5 py-3 text-xs text-muted-foreground'>
-          {screen ? '마우스가 있는 모니터 한 대를' : '선택한 창만'} 한 번 캡처해요. 저장하거나
-          전송하지 않아요.
-        </p>
+        {size ? (
+          <ScreenAnalysisPanel canvas={canvas} />
+        ) : (
+          <p className='border-t border-border px-5 py-3 text-xs text-muted-foreground'>
+            {screen ? '마우스가 있는 모니터 한 대를' : '선택한 창만'} 한 번 캡처해요. 캡처만 하면
+            외부로 전송하지 않아요.
+          </p>
+        )}
       </div>
     </dialog>
   );

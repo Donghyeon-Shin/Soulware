@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { ApprovalDecision, CodexLoginStatus } from '../../app/lib/status/codex';
 import type { Expression } from '../../app/lib/status/expression';
 import type { Mouth } from '../../app/lib/vrm/lipSync';
+import type { ScreenAnalysis } from '../computerUse/analyze';
 import type { CaptureTarget, CaptureWindow } from '../computerUse/capture';
 import type { Task, TaskContext, TaskReport } from '../task/types';
 import type { LiveAnswer } from './openai';
@@ -55,6 +56,9 @@ const windowCapture = {
   select: (target: CaptureTarget): Promise<number | false> =>
     ipcRenderer.invoke('capture:select', target),
   finish: (id: number): Promise<void> => ipcRenderer.invoke('capture:finish', id),
+  analyze: (image: ArrayBuffer, question: string): Promise<ScreenAnalysis> =>
+    ipcRenderer.invoke('capture:analyze', image, question),
+  cancelAnalysis: () => ipcRenderer.send('capture:cancel-analysis'),
 };
 
 if (import.meta.env.DEV) contextBridge.exposeInMainWorld('windowCapture', windowCapture);
