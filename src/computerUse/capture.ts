@@ -18,7 +18,7 @@ async function cursorDisplay() {
   }
 }
 
-async function listWindows() {
+export async function listWindows() {
   // 목록을 열 때는 모든 창의 이미지를 만들지 않음.
   const sources = await desktopCapturer.getSources({
     types: ['window'],
@@ -122,7 +122,12 @@ export function setupWindowCapture(
       return grant(null);
     const video = selected;
     if (captured && video?.id.startsWith('screen:')) {
-      const display = screen.getAllDisplays().find((item) => String(item.id) === video.display_id);
+      // cursorDisplay에서 허용한 단일 모니터는 display_id가 비어도 좌표를 연결한다.
+      const displays = screen.getAllDisplays();
+      const display =
+        !video.display_id && displays.length === 1
+          ? displays[0]
+          : displays.find((item) => String(item.id) === video.display_id);
       captured(captureId, display);
     }
     // 권한은 한 번만 사용하고, 첫 프레임을 복사한 후에 창 제외를 해제.

@@ -18,11 +18,12 @@ export default function ScreenAnalysisPanel({
   setResult: (result: ScreenAnalysis | undefined) => void;
 }) {
   const [question, setQuestion] = useState('');
-  const [pending, setPending] = useState<'analysis' | 'click'>();
-  const [clickStatus, setClickStatus] = useState('');
+  const [pending, setPending] = useState<'analysis' | 'input'>();
+  const [inputStatus, setInputStatus] = useState('');
+  const [windowIndex, setWindowIndex] = useState<number>();
   const request = useRef<AbortController | null>(null);
   const proposal = result && 'actions' in result ? result : undefined;
-  const click = proposal?.click;
+  const offer = proposal?.input;
 
   function cancel() {
     request.current?.abort();
@@ -32,16 +33,21 @@ export default function ScreenAnalysisPanel({
 
   useEffect(() => cancel, []);
 
+  function clearProposal() {
+    if (offer && 'id' in offer) cancel();
+    setWindowIndex(undefined);
+    setInputStatus('');
+    setResult(undefined);
+  }
+
   async function analyze(mode: ScreenMode) {
     const image = canvas.current;
     const bridge = window.windowCapture;
     if (!image || !bridge || request.current) return;
-    if (click && 'id' in click) cancel();
+    clearProposal();
     const controller = new AbortController();
     request.current = controller;
     setPending('analysis');
-    setClickStatus('');
-    setResult(undefined);
     try {
       // 확대 비율과 관계없이 미리보기의 원본 한 장만 전송, 다시 캡처하지 않음.
       const png = await new Promise<Blob | null>((resolve) => image.toBlob(resolve, 'image/png'));
@@ -61,20 +67,26 @@ export default function ScreenAnalysisPanel({
     }
   }
 
-  async function clickOnce() {
+  async function runInput(kind: 'click' | 'keyboard') {
     const bridge = window.windowCapture;
-    if (!bridge || !proposal || !click || !('id' in click) || request.current) return;
+    if (!bridge || !proposal || !offer || !('id' in offer) || request.current) return;
+    if ('windows' in offer && (kind !== 'keyboard' || windowIndex === undefined)) return;
+    if (kind === 'keyboard' && !offer.keyboard) return;
     const controller = new AbortController();
     request.current = controller;
-    setPending('click');
-    // 실행 여부와 관계없이 이 제안은 다시 사용할 수 없다.
+    setPending('input');
+    // 실행 여부와 관계없이 이 제안은 다시 사용할 수 없음.
     setResult({ actions: proposal.actions });
     try {
-      const message = await bridge.clickOnce(click.id);
-      if (!controller.signal.aborted) setClickStatus(message);
+      const message = await bridge.runInput(
+        offer.id,
+        kind,
+        'windows' in offer ? windowIndex : undefined,
+      );
+      if (!controller.signal.aborted) setInputStatus(message);
     } catch {
       if (!controller.signal.aborted)
-        setClickStatus('클릭 결과를 확인할 수 없어요. 화면을 확인해 주세요.');
+        setInputStatus('입력 결과를 확인할 수 없어요. 화면을 확인해 주세요.');
     } finally {
       if (request.current === controller) {
         request.current = null;
@@ -95,13 +107,11 @@ export default function ScreenAnalysisPanel({
           maxLength={500}
           disabled={!!pending}
           onChange={(event) => {
-            if (click && 'id' in click) cancel();
             setQuestion(event.target.value);
-            setClickStatus('');
-            setResult(undefined);
+            clearProposal();
           }}
         />
-        {pending === 'click' ? (
+        {pending === 'input' ? (
           <Button variant='outline' onClick={() => window.windowCapture?.cancelAnalysis()}>
             <Square className='size-3 fill-current' /> 중지 (Esc)
           </Button>
@@ -144,29 +154,65 @@ export default function ScreenAnalysisPanel({
           </div>
         )}
         {proposal && <ActionList actions={proposal.actions} />}
-        {click && 'id' in click && (
-          <div className='mb-2 flex items-center gap-2'>
-            <span className='min-w-0 flex-1 truncate text-[13px]' title={click.title}>
-              대상 창 · {click.title}
+        {offer && 'title' in offer && (
+          <div className={offer.keyboard ? 'mb-2 space-y-2' : 'mb-2 flex items-center gap-2'}>
+            <span className='block min-w-0 flex-1 truncate text-[13px]' title={offer.title}>
+              대상 창 · {offer.title}
             </span>
-            <Button size='sm' onClick={clickOnce}>
-              1번 위치 왼쪽 클릭
+            <div className='flex flex-wrap gap-2'>
+              <Button size='sm' onClick={() => runInput('click')}>
+                1번 위치 왼쪽 클릭
+              </Button>
+              {offer.keyboard && (
+                <Button size='sm' variant='outline' onClick={() => runInput('keyboard')}>
+                  클릭 후 {offer.keyboard}
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
+        {offer && 'windows' in offer && (
+          <div className='mb-2 flex items-center gap-2'>
+            <select
+              aria-label='입력할 창'
+              className='h-8 min-w-0 flex-1 truncate rounded-md border border-input bg-background px-2 text-[13px]'
+              value={windowIndex ?? ''}
+              title={windowIndex === undefined ? undefined : offer.windows[windowIndex]}
+              onChange={(event) =>
+                setWindowIndex(event.target.value === '' ? undefined : Number(event.target.value))
+              }
+            >
+              <option value='' disabled>
+                입력할 창 선택
+              </option>
+              {offer.windows.map((title, index) => (
+                <option key={index} value={index}>
+                  {title}
+                </option>
+              ))}
+            </select>
+            <Button
+              size='sm'
+              disabled={windowIndex === undefined}
+              onClick={() => runInput('keyboard')}
+            >
+              {offer.keyboard}
             </Button>
           </div>
         )}
-        {click && 'reason' in click && <p className='mb-2 text-[13px]'>{click.reason}</p>}
-        {pending === 'click' && (
+        {offer && 'reason' in offer && <p className='mb-2 text-[13px]'>{offer.reason}</p>}
+        {pending === 'input' && (
           <p className='mb-2 text-[13px] text-primary'>
-            0.8초 뒤에 한 번 클릭해요. Esc를 누르거나 다른 창으로 전환하면 중지해요.
+            0.8초 뒤에 실행해요. 대기 중 Esc를 누르거나 다른 창으로 전환하면 중지해요.
           </p>
         )}
-        {clickStatus && <p className='mb-2 text-[13px]'>{clickStatus}</p>}
+        {inputStatus && <p className='mb-2 text-[13px]'>{inputStatus}</p>}
         {result && 'error' in result && (
           <p className='mb-2 text-[13px] text-destructive'>{result.error}</p>
         )}
         <p className='text-xs leading-relaxed text-muted-foreground'>
-          OpenAI에 이 이미지와 입력 내용을 보내요. 동작 제안은 최대 2회 과금될 수 있어요. 클릭
-          버튼을 누르면 마우스가 이동해 한 번 클릭해요.
+          OpenAI에 이 이미지와 입력 내용을 보내요. 동작 제안은 최대 2회 과금될 수 있어요. 버튼에
+          표시된 동작만 실행해요. 텍스트 입력 후 Enter는 누르지 않아요.
         </p>
       </div>
     </section>

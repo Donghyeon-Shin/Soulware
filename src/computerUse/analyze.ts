@@ -3,7 +3,7 @@ import type OpenAI from 'openai';
 import { toResponseInputItems } from 'openai/lib/responses/ResponseInputItems';
 import type { ResponseInput } from 'openai/resources/responses/responses';
 import { actionInstructions, readActions, type ActionPreview } from './actions.ts';
-import type { setupClick } from './click.ts';
+import type { setupInput } from './click.ts';
 
 export type ScreenMode = 'describe' | 'actions';
 export type ScreenAnalysis = { answer: string } | ActionPreview | { cancelled: true };
@@ -122,12 +122,12 @@ export function setupScreenAnalysis(
   panel: BrowserWindow,
   client: OpenAI | null,
   isAppFrame: (event: IpcMainEvent | IpcMainInvokeEvent) => boolean,
-  clicks?: ReturnType<typeof setupClick>,
+  inputs?: ReturnType<typeof setupInput>,
 ) {
   const contents = panel.webContents;
   let active: AbortController | undefined;
   function cancel() {
-    clicks?.cancel();
+    inputs?.cancel();
     active?.abort();
     active = undefined;
   }
@@ -137,14 +137,15 @@ export function setupScreenAnalysis(
     async (event, image, question, mode, captureId): Promise<ScreenAnalysis> => {
       if (!isAppFrame(event) || !panel.isVisible()) return { cancelled: true };
       if (active) return { error: '이미 화면을 분석하고 있어요.' };
-      clicks?.cancel();
+      inputs?.cancel();
       const controller = new AbortController();
       active = controller;
       try {
         const result = await analyzeScreen(client, image, question, controller.signal, mode);
         if (controller.signal.aborted) return { cancelled: true };
-        if (clicks && 'actions' in result) {
-          result.click = clicks.prepare(captureId, image, result.actions);
+        if (inputs && 'actions' in result) {
+          result.input = await inputs.prepare(captureId, image, result.actions, controller.signal);
+          if (controller.signal.aborted) return { cancelled: true };
         }
         return result;
       } finally {

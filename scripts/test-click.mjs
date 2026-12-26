@@ -12,28 +12,41 @@ const display = {
 const bounds = { x: -120, y: 0, width: 120, height: 90 };
 mock.module('electron', {
   namedExports: {
-    screen: { getAllDisplays: () => [display], dipToScreenRect: () => bounds },
+    screen: {
+      getAllDisplays: () => [display],
+      dipToScreenRect: () => bounds,
+      screenToDipPoint: ({ x, y }) => ({ x: x / display.scaleFactor, y: y / display.scaleFactor }),
+    },
     nativeImage: {
       createFromBuffer: () => ({
         isEmpty: () => false,
         getSize: () => ({ width: 120, height: 90 }),
-        toBitmap: () => Buffer.alloc(120 * 90 * 4, Buffer.from([30, 60, 90, 255])),
       }),
     },
   },
 });
 
 const send = mock.fn((count) => count);
+const sources = mock.fn(async () => [{ id: 'window:2:0' }]);
+mock.module('../src/computerUse/capture.ts', { namedExports: { listWindows: sources } });
 const windows = {
   WindowFromPhysicalPoint: mock.fn(() => 1),
   GetAncestor: () => 2,
   GetWindowThreadProcessId: (_, pid) => (pid[0] = process.pid + 1),
-  GetWindowRect: () => 1,
+  GetWindowRect: (_, bounds) => {
+    bounds.set([-120, 0, 0, 90]);
+    return 1;
+  },
+  IsIconic: () => 0,
+  SetForegroundWindow: mock.fn(() => 1),
+  GetForegroundWindow: () => 2,
+  GetGUIThreadInfo: (_, state) => {
+    state.active = 2;
+    state.focus = 3;
+    return 1;
+  },
   GetDpiForWindow: () => 144,
   GetWindowTextW: (_, data) => data.write('테스트 창', 'utf16le') / 2,
-  GetDC: () => 3,
-  ReleaseDC: () => 1,
-  GetPixel: () => 0x1e3c5a,
   GetAsyncKeyState: () => 0,
   GetClipCursor: (out) => {
     out.set([-120, 0, 240, 90]);
@@ -52,10 +65,12 @@ mock.module('koffi', {
     }),
     struct: () => ({ size: 40 }),
     pointer: () => {},
+    inout: () => {},
+    array: () => {},
   },
 });
 
-const { setupClick } = await import('../src/computerUse/click.ts');
+const { setupInput } = await import('../src/computerUse/click.ts');
 const { absoluteAxis } = await import('../src/computerUse/windowsMouse.ts');
 const action = { type: 'click', button: 'left', x: 60, y: 45 };
 const frame = {};
@@ -63,7 +78,14 @@ const frame = {};
 function setup(t) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100 });
   send.mock.resetCalls();
-  const panel = Object.assign(new EventEmitter(), { isFocused: () => true, isVisible: () => true });
+  windows.SetForegroundWindow.mock.resetCalls();
+  const panel = Object.assign(new EventEmitter(), {
+    isFocused: () => true,
+    isVisible: () => true,
+    isDestroyed: () => false,
+    getBounds: () => ({ x: 100, y: 0, width: 510, height: 734 }),
+    setShape: mock.fn(),
+  });
   let execute;
   panel.webContents = Object.assign(new EventEmitter(), {
     ipc: {
@@ -72,10 +94,16 @@ function setup(t) {
       },
     },
   });
-  const clicks = setupClick(panel, (event) => event === frame);
+  const clicks = setupInput(panel, (event) => event === frame);
   clicks.captured(3, display);
-  const prepare = (first = action) => clicks.prepare(3, new ArrayBuffer(0), [first, action]);
-  return { panel, clicks, prepare, execute };
+  const prepare = (first = action, ...rest) =>
+    clicks.prepare(3, new ArrayBuffer(0), [first, ...rest]);
+  return {
+    panel,
+    clicks,
+    prepare,
+    execute: (sender, id, kind = 'click', index) => execute(sender, id, kind, index),
+  };
 }
 
 test('가상 데스크톱의 양 끝과 음수 좌표도 정확한 픽셀 중앙을 사용한다', () => {
@@ -87,9 +115,171 @@ test('가상 데스크톱의 양 끝과 음수 좌표도 정확한 픽셀 중앙
 });
 
 const winTest = process.platform === 'win32' ? test : test.skip;
+const textAction = { type: 'type', text: '소울' };
+const enter = { type: 'keypress', keys: ['ENTER'] };
+
+async function advanceInput(t) {
+  t.mock.timers.tick(800);
+  await Promise.resolve();
+  await Promise.resolve();
+  t.mock.timers.tick(150);
+}
+
+// 클릭 좌표 (-60, 45)px는 150% 배율에서 패널 내부 (250, 360)에 해당한다.
+function coverPoint(t, panel) {
+  panel.getBounds = () => ({ x: -290, y: -330, width: 510, height: 734 });
+  function covered(x = 250, y = 360) {
+    const rects = panel.setShape.mock.calls.at(-1)?.arguments[0];
+    return (
+      !rects?.length ||
+      rects.some((r) => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height)
+    );
+  }
+  t.mock.method(
+    windows,
+    'GetWindowThreadProcessId',
+    (_, pid) => (pid[0] = covered() ? process.pid : process.pid + 1),
+  );
+  return covered;
+}
+
+winTest('패널 뒤의 창을 찾아 클릭과 텍스트 입력을 실행하고 패널을 복원한다', async (t) => {
+  const { panel, prepare, execute } = setup(t);
+  const covered = coverPoint(t, panel);
+  const offer = await prepare(action, textAction, enter);
+  assert.equal(offer.title, '테스트 창');
+  assert.equal(offer.keyboard, '텍스트 입력');
+  assert.ok(covered());
+  const result = execute(frame, offer.id, 'keyboard');
+  t.mock.timers.tick(800);
+  await Promise.resolve();
+  assert.ok(!covered());
+  assert.ok(covered(50, 50));
+  assert.equal(send.mock.callCount(), 1);
+  t.mock.timers.tick(150);
+  assert.match(await result, /한 번씩/);
+  assert.equal(send.mock.callCount(), 2);
+  assert.ok(covered());
+});
+
+winTest('제안 이후 패널을 옮겨 좌표를 가려도 클릭이 전달될 때까지 그 부분만 비운다', async (t) => {
+  const { panel, prepare, execute } = setup(t);
+  const { id } = await prepare();
+  assert.equal(panel.setShape.mock.callCount(), 0);
+  const covered = coverPoint(t, panel);
+  const result = execute(frame, id);
+  t.mock.timers.tick(800);
+  await Promise.resolve();
+  assert.equal(send.mock.callCount(), 1);
+  assert.ok(!covered());
+  t.mock.timers.tick(80);
+  assert.match(await result, /보냈어요/);
+  assert.ok(covered());
+});
+
+winTest('패널 뒤의 창이 바뀌면 입력을 차단하고 패널을 복원한다', async (t) => {
+  const { panel, prepare, execute } = setup(t);
+  const covered = coverPoint(t, panel);
+  const offer = await prepare(action, textAction);
+  const result = execute(frame, offer.id, 'keyboard');
+  t.mock.method(windows, 'GetAncestor', () => 42);
+  t.mock.timers.tick(800);
+  assert.match(await result, /대상 창/);
+  assert.ok(covered());
+  assert.equal(send.mock.callCount(), 0);
+});
+
+winTest('클릭 후 텍스트 입력을 명시적으로 선택하면 다음 Enter까지 보내지 않는다', async (t) => {
+  const { prepare, execute } = setup(t);
+  const offer = await prepare(action, textAction, enter);
+  assert.equal(offer.keyboard, '텍스트 입력');
+  const result = execute(frame, offer.id, 'keyboard');
+  await advanceInput(t);
+  assert.match(await result, /한 번씩/);
+  assert.equal(send.mock.callCount(), 2);
+  const keys = send.mock.calls[1].arguments[1];
+  assert.deepEqual(
+    keys.map(({ key }) => key.scan),
+    [0xc18c, 0xc18c, 0xc6b8, 0xc6b8],
+  );
+  await execute(frame, offer.id, 'keyboard');
+  assert.equal(send.mock.callCount(), 2);
+});
+
+winTest(
+  '클릭만 선택하거나 중간 동작이 지원되지 않으면 뒤의 키 입력을 실행하지 않는다',
+  async (t) => {
+    const { prepare, execute } = setup(t);
+    const blocked = await prepare(action, { type: 'wait' }, textAction);
+    assert.equal(blocked.keyboard, undefined);
+    assert.match(await execute(frame, blocked.id, 'keyboard'), /취소/);
+    const { id } = await prepare(action, textAction);
+    const result = execute(frame, id, 'click');
+    await advanceInput(t);
+    assert.match(await result, /클릭/);
+    assert.equal(send.mock.callCount(), 1);
+  },
+);
+
+winTest('키보드 단독 제안은 선택한 창의 번호만 받아 원래 제안된 키만 보낸다', async (t) => {
+  const { prepare, execute } = setup(t);
+  const offer = await prepare({ type: 'keypress', keys: ['CTRL', 'F'] }, textAction);
+  assert.deepEqual(offer.windows, ['테스트 창']);
+  for (const index of [undefined, -1, 1, '0', { text: '임의 입력' }]) {
+    assert.match(await execute(frame, offer.id, 'keyboard', index), /취소/);
+  }
+  assert.equal(windows.SetForegroundWindow.mock.callCount(), 0);
+  const result = execute(frame, offer.id, 'keyboard', 0);
+  await advanceInput(t);
+  assert.match(await result, /보냈어요/);
+  assert.deepEqual(windows.SetForegroundWindow.mock.calls[0].arguments, [2]);
+  assert.equal(send.mock.callCount(), 1);
+  assert.deepEqual(
+    send.mock.calls[0].arguments[1].map(({ key }) => key.vk),
+    [17, 70, 70, 17],
+  );
+});
+
+winTest('키보드 대상은 현재 모니터에 있는 외부 창으로 제한한다', async (t) => {
+  const { prepare } = setup(t);
+  t.mock.method(windows, 'GetWindowRect', (_, out) => {
+    out.set([0, 0, 120, 90]);
+    return 1;
+  });
+  assert.ok((await prepare(textAction)).reason);
+  assert.ok((await prepare({ type: 'keypress', keys: ['CTRL', 'V'] })).reason);
+});
+
+for (const [name, method, replacement] of [
+  ['창 활성화 실패', 'SetForegroundWindow', () => 0],
+  ['다른 창으로 포커스 이동', 'GetForegroundWindow', () => 999],
+  ['포커스 조회 실패', 'GetGUIThreadInfo', () => 0],
+  ['대상 제목 변경', 'GetWindowTextW', (_, data) => data.write('다른 창', 'utf16le') / 2],
+]) {
+  winTest(name + ' 시 키 입력을 보내지 않는다', async (t) => {
+    const { prepare, execute } = setup(t);
+    const { id } = await prepare(textAction);
+    t.mock.method(windows, method, replacement);
+    const result = execute(frame, id, 'keyboard', 0);
+    await advanceInput(t);
+    assert.match(await result, /중단/);
+    assert.equal(send.mock.callCount(), 0);
+  });
+}
+
+winTest('클릭 직후 대상이 바뀌면 텍스트를 보내지 않는다', async (t) => {
+  const { prepare, execute } = setup(t);
+  const { id } = await prepare(action, textAction);
+  t.mock.method(windows, 'GetForegroundWindow', () => 999);
+  const result = execute(frame, id, 'keyboard');
+  await advanceInput(t);
+  assert.match(await result, /포커스/);
+  assert.equal(send.mock.callCount(), 1);
+});
+
 winTest('확인 창 없이 첫 클릭만 한 번 전송하고 제안 번호와 캡처를 재사용하지 않는다', async (t) => {
   const { prepare, execute } = setup(t);
-  const { id, title } = prepare();
+  const { id, title } = await prepare();
   assert.equal(title, '테스트 창');
   assert.deepEqual(windows.WindowFromPhysicalPoint.mock.calls.at(-1).arguments[0], {
     x: -60,
@@ -113,12 +303,12 @@ winTest('확인 창 없이 첫 클릭만 한 번 전송하고 제안 번호와 �
   assert.equal(inputs[0].mouse.dy, absoluteAxis(45, 0, 90));
   await execute(frame, id);
   assert.equal(send.mock.callCount(), 1);
-  assert.ok(prepare().reason);
+  assert.ok((await prepare()).reason);
 });
 
 winTest(
   '먼저 실행해야 하는 동작을 건너뛰지 않으며 개별 창, 자기 창, 만료된 캡처는 차단한다',
-  (t) => {
+  async (t) => {
     const { prepare, clicks } = setup(t);
     for (const first of [
       { type: 'move' },
@@ -126,15 +316,15 @@ winTest(
       { ...action, button: 'right' },
       { ...action, x: 120 },
     ]) {
-      assert.ok(prepare(first).reason);
+      assert.ok((await prepare(first)).reason);
     }
     t.mock.method(windows, 'GetWindowThreadProcessId', (_, pid) => (pid[0] = process.pid));
-    assert.ok(prepare().reason);
+    assert.ok((await prepare()).reason);
     clicks.captured(3);
-    assert.ok(prepare().reason);
+    assert.ok((await prepare()).reason);
     clicks.captured(3, display);
     t.mock.timers.tick(90001);
-    assert.match(prepare().reason, /90초/);
+    assert.match((await prepare()).reason, /90초/);
   },
 );
 
@@ -146,7 +336,7 @@ winTest('중지, Esc, 포커스 상실, 재캡처는 대기 중인 입력을 취
     () => panel.emit('blur'),
     () => clicks.captured(4, display),
   ]) {
-    const result = execute(frame, prepare().id);
+    const result = execute(frame, (await prepare()).id);
     await Promise.resolve();
     cancel();
     t.mock.timers.tick(800);
@@ -155,19 +345,24 @@ winTest('중지, Esc, 포커스 상실, 재캡처는 대기 중인 입력을 취
   assert.equal(send.mock.callCount(), 0);
 });
 
-winTest('중심점은 그대로이고 주변 8곳 중 두 곳만 달라지면 클릭한다', async (t) => {
+winTest('비트맵과 화면 색상 API 없이도 같은 좌표의 창을 재확인하고 클릭한다', async (t) => {
   const { prepare, execute } = setup(t);
-  t.mock.method(windows, 'GetPixel', (_, x, y) => (x === -72 && y !== 45 ? 0xffffff : 0x1e3c5a));
-  const result = execute(frame, prepare().id);
+  windows.WindowFromPhysicalPoint.mock.resetCalls();
+  const result = execute(frame, (await prepare()).id);
   t.mock.timers.tick(800);
   assert.match(await result, /보냈어요/);
+  const points = windows.WindowFromPhysicalPoint.mock.calls.map((call) => call.arguments[0]);
+  assert.deepEqual(points, [
+    { x: -60, y: 45 },
+    { x: -60, y: 45 },
+  ]);
   assert.equal(send.mock.callCount(), 1);
 });
 
 winTest('대기 도중 캡처가 만료된 경우에만 90초 경과를 표시한다', async (t) => {
   const { prepare, execute } = setup(t);
   t.mock.timers.tick(89900);
-  const result = execute(frame, prepare().id);
+  const result = execute(frame, (await prepare()).id);
   t.mock.timers.tick(800);
   assert.match(await result, /90초/);
   assert.equal(send.mock.callCount(), 0);
@@ -188,20 +383,32 @@ for (const [name, change, reason] of [
       t.mock.method(windows, 'GetWindowTextW', (_, data) => data.write('다른 창', 'utf16le') / 2),
     /제목/,
   ],
+  ['자식 창 변경', (t) => t.mock.method(windows, 'WindowFromPhysicalPoint', () => 33), /대상 창/],
+  ['창 DPI 변경', (t) => t.mock.method(windows, 'GetDpiForWindow', () => 96), /대상 창/],
   [
-    '중심점 변경',
+    '프로세스 변경',
     (t) =>
-      t.mock.method(windows, 'GetPixel', (_, x, y) =>
-        x === -60 && y === 45 ? 0xffffff : 0x1e3c5a,
-      ),
-    /클릭 위치 주변/,
+      t.mock.method(windows, 'GetWindowThreadProcessId', (_, pid) => (pid[0] = process.pid + 2)),
+    /대상 창/,
   ],
   [
-    '주변 3곳 변경',
-    (t) => t.mock.method(windows, 'GetPixel', (_, x) => (x === -72 ? 0xffffff : 0x1e3c5a)),
-    /클릭 위치 주변/,
+    '창 이동',
+    (t) =>
+      t.mock.method(windows, 'GetWindowRect', (_, rect) => {
+        rect.set([-119, 0, 1, 90]);
+        return 1;
+      }),
+    /대상 창/,
   ],
-  ['픽셀 읽기 실패', (t) => t.mock.method(windows, 'GetPixel', () => 0xffffffff), /읽지 못했어요/],
+  [
+    '창 크기 변경',
+    (t) =>
+      t.mock.method(windows, 'GetWindowRect', (_, rect) => {
+        rect.set([-120, 0, 0, 85]);
+        return 1;
+      }),
+    /대상 창/,
+  ],
   [
     '보조 키 눌림',
     (t) => t.mock.method(windows, 'GetAsyncKeyState', () => -32768),
@@ -211,7 +418,7 @@ for (const [name, change, reason] of [
 ]) {
   winTest('실행 직전 ' + name + ' 시 이유를 표시하고 클릭하지 않는다', async (t) => {
     const { prepare, execute } = setup(t);
-    const result = execute(frame, prepare().id);
+    const result = execute(frame, (await prepare()).id);
     await Promise.resolve();
     change(t);
     t.mock.timers.tick(800);

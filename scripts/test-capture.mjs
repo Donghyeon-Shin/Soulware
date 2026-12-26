@@ -134,6 +134,83 @@ test('여러 모니터에서 대상 ID를 찾을 수 없으면 다른 화면을 
   assert.equal(grant(), null);
 });
 
+test('단일 모니터에서 display_id가 비어도 입력 대상 모니터를 유지한다', async (t) => {
+  const { screen } = await import('electron');
+  t.mock.method(screen, 'getAllDisplays', () => [displays[1]]);
+  getSources.mock.mockImplementationOnce(async () => [{ id: 'screen:0:0', display_id: '' }]);
+  const { frame, select, grant, captured, finish } = setupPanel();
+  const id = await select(frame, 'screen');
+  assert.equal(grant().video.id, 'screen:0:0');
+  assert.deepEqual(captured.mock.calls.at(-1).arguments, [id, displays[1]]);
+  finish(frame, id);
+});
+
+test('첫 프레임 오류는 같은 스트림에서 한 번만 다시 읽고 권한을 다시 요청하지 않는다', async (t) => {
+  const track = { readyState: 'live', stop: t.mock.fn() };
+  const frame = { width: 640, height: 360, close: t.mock.fn() };
+  const drawImage = t.mock.fn();
+  const canvas = { getContext: () => ({ drawImage }) };
+  const finish = t.mock.fn();
+  globalThis.window = { windowCapture: { select: async () => 9, finish } };
+  navigator.mediaDevices = {
+    getDisplayMedia: t.mock.fn(async () => ({
+      getVideoTracks: () => [track],
+      getTracks: () => [track],
+    })),
+  };
+  let attempts = 0;
+  globalThis.ImageCapture = class {
+    async grabFrame() {
+      if (++attempts === 1) throw new DOMException('첫 프레임', 'UnknownError');
+      return frame;
+    }
+  };
+  assert.equal(await captureFrame('screen', canvas, new AbortController().signal), 9);
+  assert.equal(navigator.mediaDevices.getDisplayMedia.mock.callCount(), 1);
+  assert.equal(attempts, 2);
+  assert.equal(drawImage.mock.callCount(), 1);
+  assert.equal(frame.close.mock.callCount(), 1);
+  assert.equal(track.stop.mock.callCount(), 1);
+  assert.equal(finish.mock.callCount(), 1);
+});
+
+for (const stage of ['선택', '스트림', '프레임']) {
+  test(stage + ' 응답이 없어도 시간 제한으로 종료하고 뒤늦게 도착한 자원을 해제한다', async (t) => {
+    const deadline = new AbortController();
+    t.mock.method(AbortSignal, 'timeout', (ms) => {
+      assert.equal(ms, 8000);
+      return deadline.signal;
+    });
+    const waiting = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    function response(name, data) {
+      if (stage !== name) return Promise.resolve(data);
+      started.resolve();
+      return waiting.promise.then(() => data);
+    }
+    const track = { stop: t.mock.fn() };
+    const stream = { getVideoTracks: () => [track], getTracks: () => [track] };
+    const frame = { close: t.mock.fn() };
+    const finish = t.mock.fn(async () => {});
+    globalThis.window = { windowCapture: { select: () => response('선택', 8), finish } };
+    navigator.mediaDevices = { getDisplayMedia: () => response('스트림', stream) };
+    globalThis.ImageCapture = class {
+      grabFrame() {
+        return response('프레임', frame);
+      }
+    };
+    const pending = captureFrame('screen', {}, new AbortController().signal);
+    await started.promise;
+    deadline.abort(new DOMException('시간 초과', 'TimeoutError'));
+    await assert.rejects(pending, { name: 'TimeoutError' });
+    waiting.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(finish.mock.callCount(), 1);
+    assert.equal(track.stop.mock.callCount(), stage === '선택' ? 0 : 1);
+    assert.equal(frame.close.mock.callCount(), stage === '프레임' ? 1 : 0);
+  });
+}
+
 test('화면 권한 요청이 실패해도 창 제외를 해제한다', async (t) => {
   const finish = t.mock.fn();
   globalThis.window = { windowCapture: { select: async () => 4, finish } };

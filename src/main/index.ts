@@ -15,7 +15,7 @@ import { checkCodexLogin } from '../codex';
 import { askInWindow } from '../codex/approval';
 import { setupScreenAnalysis } from '../computerUse/analyze';
 import { setupWindowCapture } from '../computerUse/capture';
-import { setupClick } from '../computerUse/click';
+import { setupInput } from '../computerUse/click';
 import { createTaskManager } from '../task';
 import { analyzeTask } from '../task/analyze';
 import { codexReport, startCodexTask } from '../task/codex';
@@ -107,9 +107,9 @@ app.whenReady().then(() => {
 
   let captureReady = () => false;
   if (!app.isPackaged && devURL) {
-    const clicks = setupClick(win, isAppFrame);
-    captureReady = setupWindowCapture(win, pageURL, isAppFrame, clicks.captured);
-    setupScreenAnalysis(win, openai, isAppFrame, clicks);
+    const inputs = setupInput(win, isAppFrame);
+    captureReady = setupWindowCapture(win, pageURL, isAppFrame, inputs.captured);
+    setupScreenAnalysis(win, openai, isAppFrame, inputs);
 
     // Codex 승인 미리보기에는 고정된 예시만 표시하고, 서버에 명령을 보내지 않음.
     let preview: AbortController | undefined;

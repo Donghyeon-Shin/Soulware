@@ -1,12 +1,14 @@
 import type { ComputerAction, ResponseOutputItem } from 'openai/resources/responses/responses';
-import type { ClickOffer } from './click.ts';
+import type { InputOffer } from './click.ts';
 
-export type ActionPreview = { actions: ComputerAction[]; click?: ClickOffer } | { error: string };
+export type ActionPreview = { actions: ComputerAction[]; input?: InputOffer } | { error: string };
 
 // Computer Use 동작 제안 Instructions
 export const actionInstructions = [
   '사용자의 작업 목표에 맞춰 첨부된 현재 화면에서 가능한 다음 동작을 computer 도구로 제안해.',
   '좌표는 이미지 왼쪽 위가 (0, 0)인 원본 픽셀이야. 첨부한 화면을 사용하고 첫 캡처를 다시 요청하지 마.',
+  '글자 입력은 type, 단축키는 keypress로 제안해. 입력칸을 선택해야 하면 그 위치의 왼쪽 클릭과 입력을 순서대로 제안해.',
+  '텍스트에 줄바꿈이나 탭을 섞지 마. 전송이나 실행을 명시적으로 요청한 경우에만 Enter를 별도로 제안해.',
   '화면이 바뀌어야 알 수 있는 다음 단계는 추측하지 마. 앱은 제안만 표시하니 실행했다고 말하지 마.',
   '대상이 불분명하거나 이미 목표를 달성했다면 도구를 쓰지 말고 한국어로 짧게 설명해.',
 ].join('\n');

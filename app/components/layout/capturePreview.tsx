@@ -81,15 +81,20 @@ export default function CapturePreview({ mode, onClose, onEvent }: CapturePrevie
     } catch (reason) {
       if (controller.signal.aborted) return;
       image.width = 0;
+      const errorName = reason instanceof DOMException ? reason.name : '';
+      if (errorName === 'TimeoutError') {
+        setError('8초 안에 화면을 받지 못했어요. 다시 캡처해 주세요.');
+        return;
+      }
       if (next === 'screen') {
-        setError(
-          '마우스가 있는 모니터를 캡처하지 못했어요. 다시 시도하거나 개별 창을 선택해 주세요.',
-        );
+        if (errorName === 'NotFoundError') setError('마우스가 있는 모니터를 찾지 못했어요.');
+        else if (errorName === 'NotAllowedError') setError('화면 캡처 권한을 받지 못했어요.');
+        else setError('모니터에서 화면을 읽지 못했어요. 다시 캡처하거나 개별 창을 선택해 주세요.');
         return;
       }
       setTarget(undefined);
       setError(
-        reason instanceof DOMException && reason.name === 'NotFoundError'
+        errorName === 'NotFoundError'
           ? '창이 닫혔거나 제목이 바뀌었어요. 목록을 새로고침해 주세요.'
           : '캡처하지 못했어요. 창이 최소화되어 있거나 캡처가 제한된 창일 수 있어요.',
       );
