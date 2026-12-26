@@ -178,9 +178,9 @@ export function setupWindowCapture(
   return {
     ready,
     busy: () => selecting || !!timeout,
-    async captureForTask(signal: AbortSignal, forInput: boolean) {
-      const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-      const result = await readDisplay(display.id, signal, 'initial');
+    async captureForTask(signal: AbortSignal, forInput: boolean, displayId?: number) {
+      const id = displayId ?? screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id;
+      const result = await readDisplay(id, signal, 'initial');
       if (result && forInput && !signal.aborted) captured?.(result.frame.id, result.display, true);
       return result?.frame;
     },

@@ -97,7 +97,12 @@ export function createLiveTaskFeedback(channel: RTCDataChannel, log: (message: s
           previous.changedBy.intent === 'cancel',
       );
     const question = task.status === 'clarifying' ? task.question : undefined;
-    const content = cancelled ? '작업 취소 완료' : (question ?? task.statusAnswer);
+    const failedAnalysis = task.status === 'failed' && !task.analysis;
+    const content = failedAnalysis
+      ? '요청 분석에 실패해서 작업을 시작하지 못했어. 화면이나 앱을 조작하지 않았어.'
+      : cancelled
+        ? '작업 취소 완료'
+        : (question ?? task.statusAnswer);
     if (!content) return;
 
     const kind = cancelled ? '취소 안내' : question ? '확인 질문' : '상태 안내';

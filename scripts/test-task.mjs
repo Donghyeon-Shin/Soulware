@@ -20,6 +20,10 @@ const correction = {
   executor: 'llm',
   webSearch: false,
   screenMode: null,
+  targetApp: null,
+  targetAppName: null,
+  windowAction: null,
+  windowMove: null,
   workingDirectory: null,
   answerTo: null,
   targetTaskNumber: 1,
@@ -28,7 +32,15 @@ const correction = {
 };
 const response = (analysis) => ({
   status: 'completed',
-  output_text: JSON.stringify({ webSearch: false, screenMode: null, ...analysis }),
+  output_text: JSON.stringify({
+    webSearch: false,
+    screenMode: null,
+    targetApp: null,
+    targetAppName: null,
+    windowAction: null,
+    windowMove: null,
+    ...analysis,
+  }),
 });
 
 test('한 번의 분석으로 도구를 선택하고 정정이 들어오면 바뀐 요청을 기준으로 다시 고른다', async () => {
@@ -60,6 +72,10 @@ test('한 번의 분석으로 도구를 선택하고 정정이 들어오면 바�
       assert.ok(schema.required.includes('workingDirectory'));
       assert.ok(schema.required.includes('webSearch'));
       assert.ok(schema.required.includes('screenMode'));
+      assert.ok(schema.required.includes('targetApp'));
+      assert.ok(schema.required.includes('targetAppName'));
+      assert.ok(schema.required.includes('windowAction'));
+      assert.ok(schema.required.includes('windowMove'));
       assert.deepEqual(schema.properties.screenMode.enum, [
         'describe',
         'navigate',
@@ -110,6 +126,117 @@ test('화면 안내, 읽기 전용 탐색과 승인 조작을 구분하고 지�
     assert.equal(result.executor, undefined);
     if (!screenMode) assert.equal(manager.startExecution(task.id, signal), undefined);
   }
+});
+
+test('사용자가 명시한 앱의 창 복원과 앱 안에서 할 작업, 현재 화면 설명을 구분한다', async () => {
+  const manager = createTaskManager();
+  const signal = new AbortController().signal;
+  for (const [request, screenMode, targetApp, targetAppName, windowAction, windowMove = null] of [
+    ['메모장 앞으로 가져와', 'navigate', '메모장', 'Notepad', 'show'],
+    ['카톡 열어 줘', 'navigate', '카톡', 'KakaoTalk', 'show'],
+    ['메모장 좀 숨겨 줘', 'navigate', '메모장', 'Notepad', 'minimize'],
+    ['메모장 창 오른쪽으로 옮겨 줘', 'actions', '메모장', 'Notepad', null, 'right'],
+    ['카톡에서 친구 목록 봐 줘', 'navigate', '카톡', 'KakaoTalk', null],
+    ['VS Code에서 검색어를 입력해 줘', 'actions', 'VS Code', 'Visual Studio Code', null],
+    ['지금 화면에 메모장 보여?', 'describe', null, null, null],
+    ['현재 창에서 아래로 내려 줘', 'navigate', null, null, null],
+  ]) {
+    const task = manager.create(request, request);
+    const create = () =>
+      response({
+        ...correction,
+        intent: 'new',
+        executor: 'computerUse',
+        targetTaskNumber: null,
+        summary: request,
+        screenMode,
+        targetApp,
+        targetAppName,
+        windowAction,
+        windowMove,
+      });
+    const { analysis } = await analyzeTask({ responses: { create } }, manager, task.id, signal);
+    assert.equal(analysis.targetApp, targetApp);
+    assert.equal(analysis.targetAppName, targetAppName);
+    assert.equal(analysis.windowAction, windowAction);
+    assert.equal(analysis.windowMove, windowMove);
+  }
+});
+
+test('화면 설명, 잘못된 앱 이름, AI가 추측한 앱으로는 창을 전환하지 않는다', async () => {
+  const manager = createTaskManager();
+  const signal = new AbortController().signal;
+  const request = '메모장 열어 줘';
+  const app = {
+    ...correction,
+    intent: 'new',
+    executor: 'computerUse',
+    targetTaskNumber: null,
+    summary: request,
+    screenMode: 'navigate',
+    targetApp: '메모장',
+    targetAppName: 'Notepad',
+    windowAction: 'show',
+  };
+  for (const change of [
+    { targetApp: undefined },
+    { targetApp: '' },
+    { targetApp: null },
+    { targetApp: null, targetAppName: null },
+    { targetAppName: 'C:/Windows/notepad.exe' },
+    { targetAppName: 'notepad.exe' },
+    { targetAppName: 'Notepad --help' },
+    { targetApp: 'Chrome', targetAppName: 'Google Chrome' },
+    { screenMode: 'describe', windowAction: null },
+    { screenMode: 'actions' },
+    { screenMode: null, executor: 'codex', windowAction: null },
+    { windowAction: 'false' },
+    { windowMove: 'right' },
+    { windowMove: 'diagonal', screenMode: 'actions', windowAction: null },
+  ]) {
+    const task = manager.create(crypto.randomUUID(), request, [{ speaker: 'AI', text: 'Chrome' }]);
+    const create = () => response({ ...app, ...change });
+    const result = await analyzeTask({ responses: { create } }, manager, task.id, signal);
+    assert.equal(result.status, 'failed');
+    assert.equal(manager.startExecution(task.id, signal), undefined);
+  }
+});
+
+test('대상을 생략한 재시도는 원래 앱을 복원하고 후속 작업은 제품명을 임의로 바꾸지 않는다', async () => {
+  const manager = createTaskManager();
+  const signal = new AbortController().signal;
+  const analyze = (request, change) => {
+    const task = manager.create(crypto.randomUUID(), request);
+    const create = () =>
+      response({
+        ...correction,
+        summary: request,
+        executor: 'computerUse',
+        screenMode: 'navigate',
+        targetApp: '메모장',
+        targetAppName: 'Notepad',
+        ...change,
+      });
+    return analyzeTask({ responses: { create } }, manager, task.id, signal);
+  };
+  const first = await analyze('메모장 켜 줘', {
+    intent: 'new',
+    targetTaskNumber: null,
+    windowAction: 'show',
+  });
+  manager.startExecution(first.id, signal);
+  manager.update(first.id, { status: 'failed', error: '창을 찾지 못함' });
+  const retry = await analyze('다시 해 줘', { intent: 'retry', targetAppName: 'Chrome' });
+  assert.equal(retry.analysis.targetAppName, 'Notepad');
+  assert.equal(retry.analysis.windowAction, 'show');
+  manager.startExecution(retry.id, signal);
+  manager.update(retry.id, { status: 'completed', result: '창을 복원했어.' });
+  const followUp = { intent: 'followUp', targetTaskNumber: retry.number };
+  const invalid = await analyze('거기서 찾아 줘', { ...followUp, targetAppName: 'Chrome' });
+  assert.equal(invalid.status, 'failed');
+  const valid = await analyze('거기서 찾아 줘', followUp);
+  assert.equal(valid.analysis.targetAppName, 'Notepad');
+  assert.equal(valid.analysis.windowAction, null);
 });
 
 test('도구가 누락되거나 의도와 맞지 않는 분석은 기존 작업을 바꾸지 않는다', async () => {
@@ -1288,6 +1415,75 @@ test('화면 재시도는 실패한 화면 작업만 참조하고 대상을 임�
   assert.equal(attempt(active.number).status, 'clarifying');
 });
 
+test('분석 실패 후 상태를 물어본 다음 재시도하면 원래 요청에서 화면 작업을 다시 판단한다', async () => {
+  for (const reference of [1, 2, null]) {
+    const manager = createTaskManager();
+    const signal = new AbortController().signal;
+    const first = manager.create('first', '크롬 새 창을 열고 달을 검색해 줘');
+    const failed = await analyzeTask(
+      { responses: { create: () => response({}) } },
+      manager,
+      first.id,
+      signal,
+    );
+    assert.equal(failed.status, 'failed');
+    assert.equal(failed.analysis, undefined);
+    const { feedback, sent } = mockFeedback();
+    feedback.send('first', [failed]);
+    assert.match(sent[0].content, /분석에 실패.*시작하지 못/);
+    const check = manager.create('check', '하고 있는 거야');
+    const status = await analyzeTask(null, manager, check.id, signal);
+    assert.equal(status.analysis.targetTaskNumber, first.number);
+    const retry = manager.create('retry', '그러니까 해보라고');
+    const create = (body) => {
+      assert.equal(JSON.parse(body.input).tasks[0].request, first.originalRequest);
+      return response({
+        ...correction,
+        intent: 'retry',
+        targetTaskNumber: reference,
+        executor: 'computerUse',
+        screenMode: 'actions',
+        summary: first.originalRequest,
+        targetApp: '크롬',
+        targetAppName: 'Google Chrome',
+      });
+    };
+    const result = await analyzeTask({ responses: { create } }, manager, retry.id, signal);
+    assert.equal(result.status, 'analyzed');
+    assert.equal(result.analysis.targetTaskNumber, first.number);
+    const started = manager.startExecution(retry.id, signal);
+    assert.equal(started.source, failed);
+    assert.equal(started.task.instruction, first.originalRequest);
+    assert.equal(started.task.analysis.screenMode, 'actions');
+  }
+});
+
+test('원래 분석이 없으면 재시도에서도 사용자가 말하지 않은 앱을 추가할 수 없다', async () => {
+  const manager = createTaskManager();
+  const signal = new AbortController().signal;
+  const first = manager.create('first', '메모장 열어 줘');
+  manager.startAnalysis(first.id, signal);
+  manager.update(first.id, { status: 'failed', error: '분석 실패' });
+  const retry = manager.create('retry', '다시 해 줘');
+  const create = () =>
+    response({
+      ...correction,
+      intent: 'retry',
+      targetTaskNumber: first.number,
+      executor: 'computerUse',
+      screenMode: 'navigate',
+      summary: '크롬 열기',
+      targetApp: '크롬',
+      targetAppName: 'Google Chrome',
+      windowAction: 'show',
+    });
+  assert.equal(
+    (await analyzeTask({ responses: { create } }, manager, retry.id, signal)).status,
+    'failed',
+  );
+  assert.equal(manager.startExecution(retry.id, signal), undefined);
+});
+
 test('화면 작업 재시도는 요청 당시의 실패만 참조하고 늦게 분석된 중복 요청을 건너뛴다', async () => {
   const manager = createTaskManager();
   const signal = new AbortController().signal;
@@ -1461,7 +1657,7 @@ test('분석에 실패한 직후 상태를 물으면 이전 작업의 결과로 
   manager.startAnalysis(task.id, new AbortController().signal);
   manager.update(task.id, { status: 'failed', error: '분석 실패' });
   const status = decide(manager, '다 됐어?', 'status', null);
-  assert.equal(status.result, '위임 #2 · 실패');
+  assert.equal(status.result, '위임 #2 · 실패 · 요청 분석 단계에서 중단되어 실행 전');
 });
 
 test('계산기 생성이 실패한 뒤 반복해서 물어도 이전 상태 조회를 대상으로 삼지 않는다', async () => {
@@ -2126,6 +2322,51 @@ test('위임 시각으로 자막을 나눠 늦은 조각은 합치고 뒤이은 
     part('나', ' 폴더 봐 줘', 400),
   ];
   assert.equal(getTaskContext(overlap, -1, 600).originalRequest, '다운로드 폴더 봐 줘');
+});
+
+test('새 창 조건과 검색어가 세 자막으로 나뉘어도 같은 위임의 원문과 앱 검증에 사용한다', async () => {
+  const parts = [
+    part('나', '메모장 옮겨 줘', 0),
+    part('AI', '창을 오른쪽으로 옮겼어.', 1300),
+    part('나', '여기서 혹시 크롬 새 창으로 열어가지고', 2800),
+    part('나', '거기서', 5500),
+    part('나', '어, 이세계 아이돌 좀 검색해줄래', 8300),
+  ];
+  const context = getTaskContext(parts, -1, 9000);
+  assert.equal(
+    context.originalRequest,
+    '여기서 혹시 크롬 새 창으로 열어가지고 거기서 어, 이세계 아이돌 좀 검색해줄래',
+  );
+  assert.deepEqual(
+    context.recentConversation.map((line) => line.text),
+    parts.slice(0, 2).map((p) => p.text),
+  );
+  assert.equal(
+    getTaskContext(parts, 4700, 9000).originalRequest,
+    '거기서 어, 이세계 아이돌 좀 검색해줄래',
+  );
+  const manager = createTaskManager();
+  const task = manager.create('search', context.originalRequest, context.recentConversation);
+  const create = () =>
+    response({
+      ...correction,
+      intent: 'new',
+      targetTaskNumber: null,
+      executor: 'computerUse',
+      screenMode: 'actions',
+      summary: '크롬 새 창을 열고 이세계 아이돌을 검색해 결과를 표시한다.',
+      targetApp: '크롬',
+      targetAppName: 'Google Chrome',
+    });
+  const result = await analyzeTask(
+    { responses: { create } },
+    manager,
+    task.id,
+    new AbortController().signal,
+  );
+  assert.equal(result.status, 'analyzed');
+  assert.equal(result.analysis.windowAction, null);
+  assert.equal(result.analysis.targetApp, '크롬');
 });
 
 test('사용자 자막이 없으면 AI 응답이나 이전 요청을 원문으로 쓰지 않는다', () => {

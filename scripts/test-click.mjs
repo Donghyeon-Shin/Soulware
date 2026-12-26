@@ -38,6 +38,14 @@ const windows = {
     return 1;
   },
   IsIconic: () => 0,
+  IsWindowVisible: () => 0,
+  GetWindowLongW: () => 0x40000, // WS_EX_APPWINDOW
+  GetWindow: () => 0,
+  GetWindowTextLengthW: () => 4,
+  DwmGetWindowAttribute: () => 0,
+  MonitorFromRect: () => 7,
+  MonitorFromWindow: () => 7,
+  ShowWindowAsync: () => 1,
   SetForegroundWindow: mock.fn(() => 1),
   GetForegroundWindow: () => 2,
   GetGUIThreadInfo: (_, state) => {
@@ -64,6 +72,7 @@ mock.module('koffi', {
       },
     }),
     struct: () => ({ size: 40 }),
+    proto: () => {},
     pointer: () => {},
     inout: () => {},
     array: () => {},
@@ -71,6 +80,7 @@ mock.module('koffi', {
 });
 
 const { setupInput } = await import('../src/computerUse/click.ts');
+const { createWindowsApp } = await import('../src/computerUse/windowsApp.ts');
 const { absoluteAxis } = await import('../src/computerUse/windowsMouse.ts');
 const action = { type: 'click', button: 'left', x: 60, y: 45 };
 const frame = {};
@@ -139,6 +149,72 @@ test('가상 데스크톱의 양 끝과 음수 좌표도 정확한 픽셀 중앙
 });
 
 const winTest = process.platform === 'win32' ? test : test.skip;
+winTest('숨겨진 독립 앱 창과 최소화된 창의 복원 방식을 구분한다', (t) => {
+  const app = createWindowsApp();
+  const show = t.mock.method(windows, 'ShowWindowAsync');
+  const hidden = app.inspect(2, bounds);
+  assert.equal(hidden.hidden, true);
+  assert.equal(hidden.minimized, false);
+  app.restore(hidden.root, hidden.minimized);
+  t.mock.method(windows, 'IsWindowVisible', () => 1);
+  t.mock.method(windows, 'IsIconic', () => 1);
+  const minimized = app.inspect(2, bounds);
+  assert.equal(minimized.hidden, false);
+  app.restore(minimized.root, minimized.minimized);
+  assert.equal(app.minimize(2), true);
+  assert.deepEqual(
+    show.mock.calls.map((call) => call.arguments),
+    [
+      [2, 5],
+      [2, 9],
+      [2, 6],
+    ],
+  );
+});
+
+winTest('숨은 보조 창, 소유 창, 다른 데스크톱의 창은 표시 후보에서 제외한다', (t) => {
+  const app = createWindowsApp();
+  for (const [key, value] of [
+    ['GetWindowLongW', () => 0],
+    ['GetWindowLongW', () => 0x40000 | 0x80],
+    ['GetWindowLongW', () => 0x40000 | 0x08000000],
+    ['GetWindow', () => 9],
+    ['GetWindowRect', () => 1], // 너비와 높이가 모두 0
+    ['GetWindowTextLengthW', () => 0],
+    [
+      'DwmGetWindowAttribute',
+      (_, __, out) => {
+        out[0] = 1;
+        return 0;
+      },
+    ],
+  ]) {
+    const fn = t.mock.method(windows, key, value);
+    assert.equal(app.inspect(2, bounds), undefined, key);
+    fn.mock.restore();
+  }
+});
+
+winTest('지정된 앱의 PID나 창이 다르면 마우스와 키보드 입력을 제안하지 않는다', async (t) => {
+  const { clicks } = setup(t);
+  for (const target of [
+    { root: 2, pid: process.pid + 2 },
+    { root: 3, pid: process.pid + 1 },
+  ]) {
+    for (const first of [action, textAction]) {
+      const offer = await clicks.prepare(
+        3,
+        new ArrayBuffer(0),
+        [first],
+        undefined,
+        { goal: '입력' },
+        target,
+      );
+      assert.ok(offer.reason);
+    }
+  }
+  assert.equal(send.mock.callCount(), 0);
+});
 const textAction = { type: 'type', text: '소울' };
 const enter = { type: 'keypress', keys: ['ENTER'] };
 const doubleClick = { type: 'double_click', x: 60, y: 45, keys: null };
@@ -172,6 +248,24 @@ function setupTask(t) {
     fixture.clicks.runTaskInput(id, 'pointer', undefined, controller.signal, true);
   return { ...fixture, controller, runAuto };
 }
+
+winTest('지정한 앱이 자동 클릭 직전에 전경을 잃으면 입력을 중단한다', async (t) => {
+  const { clicks, runAuto } = setupTask(t);
+  const target = { root: 2, pid: process.pid + 1 };
+  const offer = await clicks.prepare(
+    3,
+    new ArrayBuffer(0),
+    [action],
+    undefined,
+    { goal: '탐색' },
+    target,
+  );
+  const result = runAuto(offer.id);
+  t.mock.method(windows, 'GetForegroundWindow', () => 66);
+  await advanceInput(t);
+  assert.match((await result).message, /맨 앞에/);
+  assert.equal(send.mock.callCount(), 0);
+});
 
 for (const pointer of [action, doubleClick, scroll]) {
   winTest(
@@ -395,12 +489,7 @@ winTest('스크롤할 창을 활성화하는 동안 모니터 배율이 바뀌�
   }
 });
 
-winTest('드래그는 음수 모니터에서 시작점부터 중간점과 끝점까지 이동한 후 해제한다', async (t) => {
-  const { panel, prepare, execute, recapture, effect } = setup(t);
-  const offer = await prepare(drag, textAction);
-  assert.ok(offer.id);
-  assert.equal(offer.keyboard, undefined);
-  const result = execute(frame, offer.id);
+async function advanceDrag(t) {
   t.mock.timers.tick(800);
   for (let i = 0; i < 3; i++) {
     await Promise.resolve();
@@ -409,6 +498,15 @@ winTest('드래그는 음수 모니터에서 시작점부터 중간점과 끝점
   await Promise.resolve();
   await Promise.resolve();
   t.mock.timers.tick(80);
+}
+
+winTest('드래그는 음수 모니터에서 시작점부터 중간점과 끝점까지 이동한 후 해제한다', async (t) => {
+  const { panel, prepare, execute, recapture, effect } = setup(t);
+  const offer = await prepare(drag, textAction);
+  assert.ok(offer.id);
+  assert.equal(offer.keyboard, undefined);
+  const result = execute(frame, offer.id);
+  await advanceDrag(t);
   assert.match(await result, /드래그/);
   assert.deepEqual(
     effect.move.mock.calls.map((call) => call.arguments[0]),
@@ -433,6 +531,40 @@ winTest('드래그는 음수 모니터에서 시작점부터 중간점과 끝점
   );
   assert.equal(recapture.mock.callCount(), 1);
 });
+
+// 드래그 입력 자체는 항상 오른쪽 80px이다. 결과에는 실제 창 변위만 사용한다.
+for (const [name, rect, delta, expected] of [
+  ['오른쪽 이동', [-90, 0, 30, 90], { dx: 30, dy: 0 }, /오른쪽 30px/],
+  ['대각선 이동', [-132, -5, -12, 85], { dx: -12, dy: -5 }, /왼쪽 12px, 위 5px/],
+  ['위치 유지', [-120, 0, 0, 90], { dx: 0, dy: 0 }, /위치와 크기는 그대로/],
+  ['크기 변경', [-90, 0, 0, 90], undefined, /크기가 바뀌/],
+  ['PID 변경', [-90, 0, 30, 90], undefined, /다시 확인하지 못/],
+  ['창 교체', [-90, 0, 30, 90], undefined, /다시 확인하지 못/],
+]) {
+  winTest('드래그 후 재캡처한 창의 이동량 검증 · ' + name, async (t) => {
+    const { clicks, prepare, recapture, controller } = setupTask(t);
+    recapture.mock.mockImplementationOnce(async () => {
+      t.mock.method(windows, 'GetWindowRect', (_, out) => {
+        out.set(rect);
+        return 1;
+      });
+      if (name === 'PID 변경')
+        t.mock.method(windows, 'GetWindowThreadProcessId', (_, pid) => (pid[0] = process.pid + 2));
+      if (name === '창 교체') t.mock.method(windows, 'GetAncestor', () => 3);
+      return { display, frame: { id: 4 } };
+    });
+    const { id } = await prepare(drag);
+    const result = clicks.runTaskInput(id, 'pointer', undefined, controller.signal, false);
+    await advanceDrag(t);
+    const reply = await result;
+    assert.equal(reply.message, '드래그를 한 번 보냈어요.');
+    const review = clicks.takeReview(reply.frame.id);
+    assert.deepEqual(review.windowDelta, delta);
+    assert.match(review.message, expected);
+    assert.doesNotMatch(review.message, /테스트 창|-120|80px/);
+    assert.equal(recapture.mock.callCount(), 1);
+  });
+}
 
 for (const mode of ['중지', 'Esc', '포커스 상실', '전송 실패']) {
   winTest('드래그 도중 ' + mode + ' 시 버튼을 해제하고 패널을 복원한다', async (t) => {

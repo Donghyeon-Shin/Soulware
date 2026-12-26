@@ -25,7 +25,25 @@ export type InputReview = {
   call?: ResponseComputerToolCall;
   sent: ComputerAction[];
   message: string;
+  windowDelta?: { dx: number; dy: number };
 };
+
+function dragReview(delta: InputReview['windowDelta'] | 'resized', sent: string) {
+  if (!delta) return { message: sent + ' 같은 창의 위치를 다시 확인하지 못했어요.' };
+  if (delta === 'resized')
+    return { message: sent + ' 창 크기가 바뀌어 이동 거리를 확정할 수 없어요.' };
+  const { dx, dy } = delta;
+  const movement = [
+    dx && `${dx > 0 ? '오른쪽' : '왼쪽'} ${Math.abs(dx)}px`,
+    dy && `${dy > 0 ? '아래' : '위'} ${Math.abs(dy)}px`,
+  ]
+    .filter(Boolean)
+    .join(', ');
+  const message = movement
+    ? `${sent} 창 크기는 그대로이고 ${movement} 이동했어요.`
+    : sent + ' 창 위치와 크기는 그대로예요.';
+  return { message, windowDelta: delta };
+}
 
 const stopped = '입력을 취소했어요.';
 const cancelled = { message: stopped, cancelled: true };
@@ -60,6 +78,7 @@ type PendingInput = {
   pointer?: PointerAction;
   keyboard?: ComputerAction;
   singlePointer?: boolean;
+  requireForeground?: boolean;
 };
 
 type InputSource = { event: IpcMainInvokeEvent } | { signal: AbortSignal; automatic: boolean };
@@ -270,6 +289,7 @@ export function setupInput(
     actions: ComputerAction[],
     signal?: AbortSignal,
     context?: Pick<InputReview, 'goal' | 'call'>,
+    expected?: Pick<WindowTarget, 'root' | 'pid'>,
   ): Promise<InputOffer> {
     offer = undefined;
     if (capture) capture.review = undefined;
@@ -281,11 +301,13 @@ export function setupInput(
       const reason = captureProblem(frame);
       if (reason) return { reason };
       windows ??= createWindowsTarget();
+      const matches = (target: WindowTarget) =>
+        !expected || (target.root === expected.root && target.pid === expected.pid);
       if (first?.type === 'type' || first?.type === 'keypress') {
         const label = keyboardLabel(first);
         if (!label)
           return { reason: '지원하는 단축키 또는 500자 이내의 한 줄 텍스트만 입력할 수 있어요.' };
-        const targets = await windowsOnDisplay(frame.display.bounds);
+        const targets = (await windowsOnDisplay(frame.display.bounds)).filter(matches);
         if (signal?.aborted || captureProblem(frame)) return { reason: stopped };
         if (!targets.length) return { reason: '이 모니터에 입력할 수 있는 창이 없어요.' };
         offer = { id: ++sequence, capture: frame, targets, first, context, keyboard: first };
@@ -312,6 +334,7 @@ export function setupInput(
               reason:
                 '해당 위치에서 입력할 외부 창을 찾지 못했어요. 대상 창을 앞으로 가져온 뒤 다시 캡처해 주세요.',
             };
+          if (!matches(target)) return { reason: '지정한 앱의 창 밖이라 입력을 중단했어요.' };
           if (targets.length && targets[0].key !== target.key)
             return {
               reason: '한 창 안에서만 드래그할 수 있어요. 경로에 다른 창이 있는지 확인해 주세요.',
@@ -331,6 +354,7 @@ export function setupInput(
         context,
         pointer,
         singlePointer: actions.length === 1,
+        requireForeground: !!expected,
         keyboard: label ? actions[1] : undefined,
       };
       return { id: offer.id, title: targets[0].title, keyboard: label };
@@ -403,6 +427,8 @@ export function setupInput(
       if (!ready()) return cancelled;
       if (automatic && pending.capture.snapshot?.get(target.key) !== target.title)
         return { message: '캡처 시점의 대상 창을 확인할 수 없어 자동 입력을 중단했어요.' };
+      if (automatic && pending.requireForeground && !windows.isForeground(target))
+        return { message: '앱이 더 이상 맨 앞에 없어 자동 입력을 중단했어요.' };
       const reason = captureProblem(pending.capture);
       if (reason) return { message: reason };
       if (kind === 'keyboard') keyboard ??= createWindowsKeyboard();
@@ -484,7 +510,13 @@ export function setupInput(
       if (task && signal.aborted) return cancelled;
       if (!next || !currentSource()) return { message: sentMessage, frame: null };
       capture = trackCapture(next.frame.id, next.display, task);
-      capture.review = pending.context && { ...pending.context, sent, message: sentMessage };
+      if (pending.context) {
+        const result =
+          pointer?.type === 'drag'
+            ? dragReview(windows.measureMove(target), sentMessage)
+            : { message: sentMessage };
+        capture.review = { ...pending.context, sent, ...result };
+      }
       return { message: sentMessage, frame: next.frame };
     } catch {
       if (task && signal.aborted) return cancelled;

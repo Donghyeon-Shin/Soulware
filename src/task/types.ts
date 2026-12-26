@@ -23,6 +23,10 @@ export type TaskAnalysis = Readonly<{
   executor: TaskExecutor | null; // 도구 선택만으로 실행 계획이나 승인이 생기지 않는다.
   webSearch: boolean;
   screenMode: 'describe' | 'navigate' | 'actions' | null; // 화면 설명, 읽기 전용 탐색, 승인 후 조작
+  targetApp: string | null; // 사용자가 직접 말한 대상 앱 이름
+  targetAppName: string | null; // 열린 창과 대조할 정식 제품명 후보
+  windowAction: 'show' | 'minimize' | null; // 기존 창을 표시하거나 최소화하는 것으로 끝나는 경우
+  windowMove: 'left' | 'right' | 'up' | 'down' | 'any' | null; // 창 자체를 상대적으로 옮기는 단일 요청
   workingDirectory: string | null; // 명시된 작업 위치. 실제 경로는 Main에서 확인한다.
   question: string | null;
 }>;
@@ -105,6 +109,7 @@ export type TaskReport = Pick<
   selectedExecutor?: TaskExecutor;
   webSearch?: boolean;
   statusAnswer?: string;
+  windowStatus?: string; // 앱 창을 준비한 결과만 전달하고 실제 창 제목과 프로세스 정보는 제외
   sourceTaskNumber?: number;
   liveResult?: LiveResult;
 };

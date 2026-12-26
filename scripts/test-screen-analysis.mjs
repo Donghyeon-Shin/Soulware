@@ -341,6 +341,42 @@ test('결과 확인은 원래 호출에 새 화면 한 장을 연결하고 다�
   ]);
 });
 
+test('수동 드래그는 이전 단계 목록이 없어도 실측 결과와 새 화면을 원래 도구 호출에 연결한다', async (t) => {
+  const drag = {
+    type: 'drag',
+    path: [
+      { x: 10, y: 20 },
+      { x: 60, y: 20 },
+    ],
+  };
+  const call = { ...computerCall([drag]), call_id: 'call_drag' };
+  const message = '창 크기는 그대로이고 오른쪽 35px 이동했어요.';
+  const create = t.mock.fn(async () => ({
+    status: 'completed',
+    output: [],
+    output_text: JSON.stringify({ status: 'completed', reason: message }),
+  }));
+  const result = await analyzeScreen(
+    { responses: { create } },
+    image,
+    '창 이동',
+    signal,
+    'review',
+    {
+      goal: '창 이동',
+      sent: [drag],
+      call,
+      message,
+    },
+  );
+  assert.equal(result.answer, message);
+  const { input } = create.mock.calls[0].arguments[0];
+  assert.match(input[1].content, /오른쪽 35px/);
+  assert.deepEqual(input[2], call);
+  assert.equal(input[3].call_id, call.call_id);
+  assert.equal(input[3].type, 'computer_call_output');
+});
+
 test('클릭만 전송되면 입력하지 않은 문자열과 Enter는 AI 실행 기록에서 제외한다', async (t) => {
   const partial = {
     ...receipt,

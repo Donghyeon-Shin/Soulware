@@ -69,6 +69,7 @@ test('허용된 조합만 누르고 역순으로 해제한다', (t) => {
     'Shift+Tab',
     'CTRL+A',
     'CTRL+L',
+    'CTRL+N',
   ]) {
     assert.ok(keyboardLabel(press(key)));
   }

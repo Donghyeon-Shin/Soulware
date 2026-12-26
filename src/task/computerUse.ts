@@ -7,6 +7,7 @@ import type { askScreenInWindow } from '../computerUse/approval';
 import type { ScreenFrame, setupWindowCapture } from '../computerUse/capture.ts';
 import type { InputReview, setupInput } from '../computerUse/click.ts';
 import { repeatedClick, requiresApproval, type ScreenStep } from '../computerUse/navigation.ts';
+import { prepareApp, type ReadyApp } from '../computerUse/prepareApp.ts';
 import { screenFailure } from './liveResult.ts';
 import type { TaskAnalysis } from './types';
 
@@ -16,19 +17,41 @@ type ScreenRequest = {
   taskNumber: number;
   goal: string;
   screenMode: NonNullable<TaskAnalysis['screenMode']>;
+  targetApp: string | null;
+  targetAppName: string | null;
+  windowAction: TaskAnalysis['windowAction'];
+  windowMove: TaskAnalysis['windowMove'];
+  useForeground: boolean;
   originalRequest?: string;
   previousRequest?: string;
   previousSteps?: readonly ScreenStep[];
 };
 
-type BlockReason = 'capture' | 'analysis' | 'input' | 'verification' | 'limit' | 'unexpected';
+type BlockReason =
+  | 'window'
+  | 'capture'
+  | 'analysis'
+  | 'input'
+  | 'verification'
+  | 'limit'
+  | 'unexpected';
 
 // 여러 번의 화면 입력을 포함할 수 있는 Computer Use 실행 한 번의 결과.
 export type ComputerUseOutcome =
   | { kind: 'done'; result: string }
+  | { kind: 'ask'; question: string }
   | { kind: 'blocked'; reason: BlockReason; error: string; screenSteps: ScreenStep[] }
   | { kind: 'denied' }
   | { kind: 'cancelled' };
+
+function movedAsRequested(direction: NonNullable<TaskAnalysis['windowMove']>, review: InputReview) {
+  if (!review.windowDelta) return false;
+  const { dx, dy } = review.windowDelta;
+  if (direction === 'any') return dx !== 0 || dy !== 0;
+  if (direction === 'left' || direction === 'right')
+    return Math.abs(dx) >= Math.abs(dy) && (direction === 'left' ? dx < 0 : dx > 0);
+  return Math.abs(dy) >= Math.abs(dx) && (direction === 'up' ? dy < 0 : dy > 0);
+}
 
 function encodeScreen({ rgba, width, height }: ScreenFrame) {
   // Canvas 미리보기용 RGBA를 보존하고 Windows nativeImage용 BGRA로 복사한다.
@@ -58,7 +81,7 @@ export function setupComputerUse(
   function runStep(
     request: ScreenRequest,
     taskSignal: AbortSignal,
-    onProgress: (status: 'awaitingApproval' | 'running') => void,
+    onProgress: (status: 'awaitingApproval' | 'running', windowStatus?: string) => void,
   ): Promise<ComputerUseOutcome> {
     const { taskNumber, goal, screenMode } = request;
     const steps: ScreenStep[] = [...(request.previousSteps ?? [])];
@@ -98,7 +121,23 @@ export function setupComputerUse(
     async function run(): Promise<ComputerUseOutcome> {
       if (signal.aborted) return { kind: 'cancelled' };
       if (mode !== 'describe') watchingEscape = globalShortcut.register('Escape', cancel);
-      let frame = await capture.captureForTask(signal, mode !== 'describe');
+      const { targetApp, targetAppName, windowAction } = request;
+      let app: ReadyApp | undefined;
+      if (mode !== 'describe' && targetApp && targetAppName) {
+        const prepared = await prepareApp(
+          [targetApp, targetAppName],
+          signal,
+          request.useForeground,
+          windowAction,
+        );
+        if (signal.aborted) return { kind: 'cancelled' };
+        if ('error' in prepared) return blocked('window', prepared.error);
+        if ('question' in prepared) return { kind: 'ask', question: prepared.question };
+        onProgress('running', `${targetApp} · ${prepared.action}`);
+        if ('result' in prepared) return { kind: 'done', result: prepared.result };
+        app = prepared;
+      }
+      let frame = await capture.captureForTask(signal, mode !== 'describe', app?.displayId);
       if (signal.aborted) return { kind: 'cancelled' };
       if (!frame) return blocked('capture', '마우스가 있는 모니터를 캡처하지 못했어요.');
 
@@ -106,10 +145,18 @@ export function setupComputerUse(
       let lastWindow: string | undefined;
       let previous: ComputerAction[] = [];
       while (!signal.aborted) {
+        const target = app?.foreground(!!review);
+        if (app && !target)
+          return blocked('window', '대상 앱의 전경 창을 확인하지 못해 화면 전송을 중단했어요.');
         const png = encodeScreen(frame);
         const result = await analyzeScreen(client, png, goal, signal, mode, review, steps);
         if (signal.aborted || 'cancelled' in result) return { kind: 'cancelled' };
         if ('error' in result) return blocked('analysis', result.error);
+        if (app && app.foreground(!!review)?.root !== target?.root)
+          return blocked('window', '화면을 분석하는 동안 대상 창이 바뀌어 작업을 중단했어요.');
+        // 창 이동은 드래그 한 번과 같은 창의 실측 결과로만 완료할 수 있다.
+        if (request.windowMove && ('answer' in result || result.actions[0]?.type !== 'drag'))
+          return blocked('analysis', '창을 옮길 드래그 위치를 확인하지 못해 조작하지 않았어요.');
         if ('answer' in result) {
           if (mode === 'describe' || result.status === 'completed')
             return { kind: 'done', result: result.answer };
@@ -122,10 +169,14 @@ export function setupComputerUse(
           return blocked('limit', '화면 조작 5단계 안에 목표를 확인하지 못해 멈췄어요.');
 
         const { actions, navigation } = result;
-        const input = await inputs.prepare(frame.id, png, actions, signal, {
-          goal,
-          call: result.call,
-        });
+        const input = await inputs.prepare(
+          frame.id,
+          png,
+          actions,
+          signal,
+          { goal, call: result.call },
+          target,
+        );
         if (signal.aborted) return { kind: 'cancelled' };
         if ('reason' in input) return blocked('input', input.reason);
         const title = 'title' in input ? input.title : undefined;
@@ -188,6 +239,15 @@ export function setupComputerUse(
         review = receipt;
         // 이번 위임 안에서만 조작 직전의 관찰과 실제 전송한 입력을 이어간다.
         steps.push({ before: result.before, sent: receipt.sent, message: receipt.message });
+        // 단순 창 이동은 Windows가 확인한 결과로 끝낸다. 같은 드래그를 다시 제안하지 않는다.
+        if (request.windowMove && receipt.sent[0]?.type === 'drag') {
+          if (movedAsRequested(request.windowMove, receipt))
+            return { kind: 'done', result: receipt.message };
+          return blocked(
+            'verification',
+            receipt.message + ' 요청한 이동을 확인하지 못해 다시 옮기지 않았어요.',
+          );
+        }
         watchingEscape = globalShortcut.register('Escape', cancel);
       }
       return { kind: 'cancelled' };

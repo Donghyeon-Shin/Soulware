@@ -1,7 +1,14 @@
 import koffi from 'koffi';
 import type { Point, Rectangle } from 'electron';
 
-export type WindowTarget = { root: number; child: number; key: string; title: string };
+export type WindowTarget = {
+  root: number;
+  pid: number;
+  child: number;
+  key: string;
+  title: string;
+  bounds: Rectangle;
+};
 
 export function createWindowsTarget() {
   const user = koffi.load('user32.dll');
@@ -58,8 +65,15 @@ export function createWindowsTarget() {
     if (!scale || !length) return;
     return {
       root,
+      pid: pid[0],
       child,
       title: name.toString('utf16le', 0, length * 2),
+      bounds: {
+        x: bounds[0],
+        y: bounds[1],
+        width: bounds[2] - bounds[0],
+        height: bounds[3] - bounds[1],
+      },
       key: [root, pid[0], scale, ...bounds].join('/'),
     };
   }
@@ -81,6 +95,16 @@ export function createWindowsTarget() {
   function sameWindow(target: WindowTarget) {
     const current = describe(target.root);
     return current?.key === target.key && current.title === target.title;
+  }
+
+  // key에 위치가 포함되므로 드래그 후에는 창 핸들과 소유 프로세스로 다시 확인한다.
+  function measureMove(target: WindowTarget) {
+    const current = describe(target.root);
+    if (current?.root !== target.root || current.pid !== target.pid) return;
+    const before = target.bounds;
+    const after = current.bounds;
+    if (before.width !== after.width || before.height !== after.height) return 'resized';
+    return { dx: after.x - before.x, dy: after.y - before.y };
   }
 
   function focus(target: WindowTarget) {
@@ -105,5 +129,5 @@ export function createWindowsTarget() {
     return foreground() === target.root;
   }
 
-  return { at, fromSource, focus, hasFocus, isForeground };
+  return { at, fromSource, focus, hasFocus, isForeground, measureMove };
 }

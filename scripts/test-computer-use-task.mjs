@@ -6,9 +6,9 @@ import { analyzeTask } from '../src/task/analyze.ts';
 import { createTaskManager } from '../src/task/index.ts';
 import { startOrchestrator } from '../src/task/orchestrator.ts';
 
-// 단색 한 픽셀과 가상 입력으로 Main의 위임부터 재확인까지 검증한다.
+// 두 픽셀짜리 화면과 가상 입력으로 Main의 위임부터 재확인까지 검증한다.
 const png =
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGNgZGL+D8IABjsCC5VwluUAAAAASUVORK5CYII=';
 let escape;
 const hotkey = {
   register: (_, stop) => {
@@ -23,17 +23,31 @@ const hotkey = {
 mock.module('electron', {
   namedExports: {
     globalShortcut: hotkey,
+    screen: {
+      getCursorScreenPoint: () => ({ x: 100, y: 100 }),
+      getDisplayNearestPoint: () => ({ id: 42, bounds: { x: 0, y: 0, width: 640, height: 360 } }),
+      dipToScreenRect: (_, bounds) => ({ ...bounds, width: 1280, height: 720 }),
+    },
     nativeImage: {
       createFromBitmap(bitmap, size) {
-        assert.deepEqual([...bitmap], [3, 2, 1, 255]);
-        assert.deepEqual(size, { width: 1, height: 1 });
+        assert.deepEqual([...bitmap], [3, 2, 1, 255, 3, 2, 1, 255]);
+        assert.deepEqual(size, { width: 2, height: 1 });
         return { toPNG: () => Buffer.from(png, 'base64') };
       },
     },
   },
 });
+const windows = {};
+mock.module('../src/computerUse/windowsApp.ts', {
+  namedExports: { createWindowsApp: () => windows },
+});
 const { setupComputerUse } = await import('../src/task/computerUse.ts');
-const frame = (id) => ({ id, width: 1, height: 1, rgba: Uint8Array.of(1, 2, 3, 255).buffer });
+const frame = (id) => ({
+  id,
+  width: 2,
+  height: 1,
+  rgba: Uint8Array.of(1, 2, 3, 255, 1, 2, 3, 255).buffer,
+});
 const click = { type: 'click', button: 'left', x: 0, y: 0 };
 const propose = {
   status: 'completed',
@@ -114,6 +128,10 @@ function setup(t, ...responses) {
       intent: 'new',
       executor: 'computerUse',
       screenMode: mode,
+      targetApp: null,
+      targetAppName: null,
+      windowAction: null,
+      windowMove: null,
       summary,
       targetTaskNumber: null,
       answerTo: null,
@@ -128,6 +146,368 @@ function setup(t, ...responses) {
   });
   return { start, execute, manager, session, create, inputs, capture, reports, approvals, screen };
 }
+
+const winTest = process.platform === 'win32' ? test : test.skip;
+const namedApp = { targetApp: '메모장', targetAppName: 'Notepad' };
+
+function openWindow(t, state = {}) {
+  const target = {
+    root: 7,
+    pid: 70,
+    onDisplay: true,
+    hidden: false,
+    foreground: true,
+    minimized: false,
+    ...state,
+  };
+  Object.assign(windows, {
+    find: t.mock.fn(() => ({ windows: [target], running: true })),
+    inspect: t.mock.fn(() => ({ ...target })),
+    foreground: () => target.root,
+    restore: t.mock.fn(() => {
+      target.minimized = false;
+      target.hidden = false;
+    }),
+    minimize: t.mock.fn(() => {
+      target.foreground = false;
+      target.minimized = true;
+      return true;
+    }),
+    activate: t.mock.fn(() => {
+      target.foreground = true;
+    }),
+  });
+  return target;
+}
+
+winTest(
+  '앱 창만 요청하면 최소화 복원 후 실제 전경을 확인하고 화면 전송 없이 완료한다',
+  async (t) => {
+    openWindow(t, { minimized: true, foreground: false });
+    const { start, reports, create, inputs, capture } = setup(t);
+    const task = start('navigate', { ...namedApp, windowAction: 'show' });
+    await flush();
+    await t.waitFor(() => assert.equal(reports.at(-1)?.status, 'completed'));
+    assert.deepEqual(windows.find.mock.calls[0].arguments, [
+      ['메모장', 'Notepad'],
+      { x: 0, y: 0, width: 1280, height: 720 },
+    ]);
+    assert.equal(windows.restore.mock.callCount(), 1);
+    assert.deepEqual(windows.restore.mock.calls[0].arguments, [7, true]);
+    assert.equal(windows.activate.mock.callCount(), 1);
+    assert.equal(capture.captureForTask.mock.callCount() + create.mock.callCount(), 0);
+    assert.equal(inputs.runTaskInput.mock.callCount(), 0);
+    assert.equal(reports.at(-1).status, 'completed');
+    assert.match(reports.at(-1).windowStatus, /최소화된 창 복원/);
+    assert.ok(reports.every((report) => report.id === task.id));
+    assert.doesNotMatch(JSON.stringify(reports), /"pid"|"root"/);
+  },
+);
+
+winTest('숨겨진 기본 창은 표시한 뒤 전경을 확인하고 캡처 없이 완료한다', async (t) => {
+  openWindow(t, { hidden: true, foreground: false });
+  const { start, reports, create, capture } = setup(t);
+  start('navigate', { ...namedApp, windowAction: 'show' });
+  await t.waitFor(() => assert.equal(reports.at(-1)?.status, 'completed'));
+  assert.deepEqual(windows.restore.mock.calls[0].arguments, [7, false]);
+  assert.equal(windows.activate.mock.callCount(), 1);
+  assert.match(reports.at(-1).windowStatus, /숨겨진 창 복원/);
+  assert.equal(capture.captureForTask.mock.callCount() + create.mock.callCount(), 0);
+});
+
+const minimize = { ...namedApp, summary: '메모장 창을 숨겨 줘', windowAction: 'minimize' };
+
+winTest('숨기기는 같은 창의 최소화를 확인하고 뒤에 노출된 화면을 캡처하지 않는다', async (t) => {
+  const target = openWindow(t);
+  const { start, reports, capture, create, inputs } = setup(t);
+  start('navigate', minimize);
+  await t.waitFor(() => assert.equal(reports.at(-1)?.status, 'completed'));
+  assert.deepEqual(windows.minimize.mock.calls[0].arguments, [target.root]);
+  assert.equal(target.foreground, false);
+  assert.match(reports.at(-1).windowStatus, /창 최소화 확인/);
+  for (const hidden of [false, true]) {
+    target.hidden = hidden;
+    target.minimized = !hidden;
+    start('navigate', minimize);
+    await flush();
+    assert.equal(reports.at(-1).status, 'completed');
+    assert.match(reports.at(-1).result, /이미 숨겨져/);
+  }
+  assert.equal(windows.minimize.mock.callCount(), 1);
+  assert.equal(windows.activate.mock.callCount() + windows.restore.mock.callCount(), 0);
+  assert.equal(create.mock.callCount() + capture.captureForTask.mock.callCount(), 0);
+  assert.equal(inputs.runTaskInput.mock.callCount(), 0);
+});
+
+winTest('창 숨기기 도중 포커스만 잃거나 프로세스가 바뀌면 성공하지 않는다', async (t) => {
+  const target = openWindow(t);
+  const { start, reports, capture } = setup(t);
+  windows.minimize.mock.mockImplementationOnce(() => {
+    target.foreground = false;
+    return true;
+  });
+  start('navigate', minimize);
+  await t.waitFor(() => assert.equal(reports.at(-1)?.status, 'failed'), { timeout: 3000 });
+  assert.match(reports.at(-1).error, /최소화됐는지/);
+  windows.minimize.mock.mockImplementationOnce(() => {
+    target.pid++;
+    target.hidden = true;
+    return true;
+  });
+  start('navigate', minimize);
+  await t.waitFor(() => assert.equal(reports.length, 2));
+  assert.equal(reports.at(-1).status, 'failed');
+  assert.match(reports.at(-1).error, /대상 창이/);
+  assert.equal(capture.captureForTask.mock.callCount(), 0);
+});
+
+const drag = {
+  type: 'drag',
+  path: [
+    { x: 0, y: 0 },
+    { x: 1, y: 0 },
+  ],
+};
+const proposeDrag = { ...propose, output: [{ ...propose.output[0], actions: [drag] }] };
+const move = { ...namedApp, summary: '메모장 창을 오른쪽으로 옮겨 줘', windowMove: 'right' };
+
+winTest(
+  '같은 창이 요청 방향으로 이동하면 실측값으로 완료하고 추가 이동은 새로 승인받는다',
+  async (t) => {
+    openWindow(t);
+    const { start, inputs, approvals, create, reports, manager } = setup(
+      t,
+      proposeDrag,
+      proposeDrag,
+    );
+    const message = '창 크기는 그대로이고 오른쪽 122px 이동했어요.';
+    inputs.takeReview.mock.mockImplementationOnce(() => ({
+      sent: [drag],
+      windowDelta: { dx: 122, dy: 0 },
+      message,
+    }));
+    const first = start('actions', move);
+    await flush();
+    assert.equal(reports.at(-1).status, 'awaitingApproval');
+    assert.equal(inputs.runTaskInput.mock.callCount(), 0);
+    approvals[0].resolve({ kind: 'pointer' });
+    await flush();
+    assert.equal(reports.at(-1).status, 'completed');
+    assert.equal(reports.at(-1).result, message);
+    assert.equal(create.mock.callCount(), 1);
+    const second = start('actions', {
+      ...move,
+      intent: 'correct',
+      targetTaskNumber: first.number,
+      summary: '메모장 창을 오른쪽으로 조금 더 크게 옮겨 줘',
+    });
+    await flush();
+    assert.equal(manager.get(second.id).analysis.intent, 'followUp');
+    assert.match(create.mock.calls[1].arguments[0].input[0].content[0].text, /오른쪽 122px/);
+    assert.equal(reports.at(-1).status, 'awaitingApproval');
+    approvals[1].resolve('decline');
+    await flush();
+    assert.equal(reports.at(-1).status, 'cancelled');
+    assert.equal(manager.get(first.id).status, 'completed');
+    assert.equal(inputs.runTaskInput.mock.callCount(), 1);
+  },
+);
+
+winTest(
+  '창 이동 전에 모델이 완료를 주장하거나 클릭만 제안하면 성공 처리하거나 조작하지 않는다',
+  async (t) => {
+    openWindow(t);
+    const { start, inputs, approvals, reports } = setup(
+      t,
+      review('completed', '이동 완료'),
+      propose,
+    );
+    for (let i = 0; i < 2; i++) {
+      start('actions', move);
+      await flush();
+      assert.equal(reports.at(-1).status, 'failed');
+      assert.match(reports.at(-1).error, /드래그 위치/);
+    }
+    assert.equal(inputs.prepare.mock.callCount(), 0);
+    assert.equal(approvals.length, 0);
+  },
+);
+
+winTest(
+  '창 이동을 확인할 수 없거나 방향이 다르면 성공 처리하거나 드래그를 반복하지 않는다',
+  async (t) => {
+    openWindow(t);
+    for (const windowDelta of [
+      undefined,
+      { dx: 0, dy: 0 },
+      { dx: -30, dy: 0 },
+      { dx: 1, dy: 42 },
+    ]) {
+      const { start, inputs, approvals, create, reports } = setup(t, proposeDrag);
+      inputs.takeReview.mock.mockImplementationOnce(() => ({
+        sent: [drag],
+        windowDelta,
+        message: '드래그를 한 번 보냈어요.',
+      }));
+      start('actions', move);
+      await flush();
+      approvals[0].resolve({ kind: 'pointer' });
+      await flush();
+      assert.equal(reports.at(-1).status, 'failed');
+      assert.match(reports.at(-1).error, /다시 옮기지 않았어요/);
+      assert.equal(inputs.runTaskInput.mock.callCount(), 1);
+      assert.equal(create.mock.callCount(), 1);
+    }
+  },
+);
+
+winTest('창 안의 드래그는 창이 움직였어도 화면으로 목표를 다시 판단한다', async (t) => {
+  openWindow(t);
+  const { start, inputs, approvals, create, reports } = setup(
+    t,
+    proposeDrag,
+    review('completed', '항목 순서 변경 확인'),
+  );
+  inputs.takeReview.mock.mockImplementationOnce(() => ({
+    sent: [drag],
+    windowDelta: { dx: 18, dy: 0 },
+    message: '오른쪽 18px 이동했어요.',
+  }));
+  start('actions', { ...namedApp, summary: '첫 번째 탭을 끌어서 맨 뒤로 옮겨 줘' });
+  await flush();
+  approvals[0].resolve({ kind: 'pointer' });
+  await flush();
+  assert.equal(create.mock.callCount(), 2);
+  assert.match(JSON.stringify(create.mock.calls[1].arguments[0].input), /18px/);
+  assert.equal(reports.at(-1).result, '항목 순서 변경 확인');
+});
+
+winTest('가려진 앱을 활성화하고 원래 모니터의 새 캡처로 같은 위임의 탐색을 이어간다', async (t) => {
+  const target = openWindow(t, { foreground: false });
+  const { start, capture, inputs, reports, create } = setup(
+    t,
+    navigate('scroll'),
+    review('completed', '확인했어.'),
+  );
+  const task = start('navigate', namedApp);
+  await flush();
+  assert.equal(capture.captureForTask.mock.callCount(), 0);
+  await t.waitFor(() => assert.equal(reports.at(-1)?.status, 'completed'));
+  assert.equal(windows.restore.mock.callCount(), 0);
+  assert.equal(windows.activate.mock.callCount(), 1);
+  assert.equal(capture.captureForTask.mock.calls[0].arguments[2], 42);
+  assert.equal(inputs.prepare.mock.calls[0].arguments[5].root, target.root);
+  assert.equal(create.mock.callCount(), 2);
+  assert.deepEqual(
+    reports.map((r) => [r.id, r.status]),
+    [
+      [task.id, 'running'],
+      [task.id, 'completed'],
+    ],
+  );
+  assert.equal(reports[0].liveResult, undefined);
+  assert.match(reports.at(-1).windowStatus, /창 활성화/);
+});
+
+winTest(
+  '화면 설명은 창을 바꾸지 않고, 없는 앱과 트레이 앱은 구분해서 캡처 전에 중단한다',
+  async (t) => {
+    openWindow(t);
+    const { start, reports, capture, create } = setup(t, answer('현재 화면이야.'));
+    start('describe', namedApp);
+    await flush();
+    assert.equal(windows.find.mock.callCount(), 0);
+    for (const running of [true, false]) {
+      windows.find.mock.mockImplementationOnce(() => ({ running, windows: [] }));
+      start('navigate', namedApp);
+      await flush();
+      assert.equal(reports.at(-1).status, 'failed');
+      assert.match(reports.at(-1).error, running ? /트레이/ : /찾지 못/);
+    }
+    assert.equal(capture.captureForTask.mock.callCount(), 1);
+    assert.equal(create.mock.callCount(), 1);
+    assert.equal(windows.activate.mock.callCount(), 0);
+  },
+);
+
+winTest('여러 창이 있으면 먼저 질문하고 사용자가 앞으로 가져온 창만 이어서 확인한다', async (t) => {
+  const target = openWindow(t);
+  windows.find.mock.mockImplementation(() => ({
+    running: true,
+    windows: [target, { ...target, root: 8, foreground: false }],
+  }));
+  const { start, reports, capture, manager } = setup(t);
+  const first = start('navigate', { ...namedApp, windowAction: 'show' });
+  await flush();
+  assert.equal(reports.at(-1).status, 'clarifying');
+  assert.match(reports.at(-1).question, /여러 개/);
+  const next = start('navigate', {
+    intent: 'clarify',
+    answerTo: first.number,
+    targetTaskNumber: first.number,
+  });
+  await flush();
+  assert.equal(manager.get(next.id).analysis.windowAction, 'show');
+  assert.equal(reports.at(-1).status, 'completed');
+  assert.equal(windows.activate.mock.callCount() + capture.captureForTask.mock.callCount(), 0);
+});
+
+winTest('다른 모니터에 있거나 캡처 중 다른 프로세스로 바뀐 창은 분석하지 않는다', async (t) => {
+  const target = openWindow(t, { onDisplay: false });
+  const { start, reports, capture, create } = setup(t);
+  start('navigate', namedApp);
+  await flush();
+  assert.match(reports.at(-1).question, /모니터/);
+  assert.equal(capture.captureForTask.mock.callCount(), 0);
+  target.onDisplay = true;
+  capture.captureForTask.mock.mockImplementationOnce(async () => {
+    target.pid++;
+    return frame(1);
+  });
+  start('navigate', namedApp);
+  await flush();
+  assert.equal(reports.at(-1).status, 'failed');
+  assert.equal(create.mock.callCount(), 0);
+});
+
+winTest('창 활성화 대기 중 Esc를 누르면 캡처도 입력도 없이 한 번만 취소한다', async (t) => {
+  openWindow(t, { foreground: false });
+  windows.activate.mock.mockImplementation(() => {});
+  const { start, capture, reports, inputs } = setup(t);
+  start('navigate', namedApp);
+  await flush();
+  escape();
+  await flush();
+  assert.deepEqual(
+    reports.map((r) => r.status),
+    ['cancelled'],
+  );
+  assert.equal(inputs.runTaskInput.mock.callCount() + capture.captureForTask.mock.callCount(), 0);
+});
+
+winTest('Windows가 전경 전환을 거부하면 한 번만 시도하고 다른 앱을 캡처하지 않는다', async (t) => {
+  openWindow(t, { foreground: false });
+  windows.activate.mock.mockImplementation(() => {});
+  const { start, capture, reports } = setup(t);
+  start('navigate', namedApp);
+  await t.waitFor(() => assert.equal(reports.at(-1)?.status, 'failed'), { timeout: 3000 });
+  assert.match(reports[0].error, /앞으로 가져오지 못/);
+  assert.equal(windows.activate.mock.callCount(), 1);
+  assert.equal(capture.captureForTask.mock.callCount(), 0);
+});
+
+winTest('응답 도중 앱이 뒤로 가면 이전 화면의 좌표를 사용하지 않는다', async (t) => {
+  const target = openWindow(t);
+  const late = Promise.withResolvers();
+  const { start, reports, inputs } = setup(t, late.promise);
+  start('navigate', namedApp);
+  await flush();
+  target.foreground = false;
+  late.resolve(navigate('tab'));
+  await flush();
+  assert.match(reports.at(-1).error, /창이 바뀌어/);
+  assert.equal(inputs.prepare.mock.callCount(), 0);
+});
 
 test('실행기는 위임을 직접 종료하지 않고 완료, 차단, 승인 거절을 구분해서 반환한다', async (t) => {
   const { screen, session, approvals, capture, inputs } = setup(t, answer('목록이야.'), propose);
@@ -349,7 +729,7 @@ test('같은 위치의 단일 클릭 반복, 더블 클릭 반복과 단일 클�
 test('잘못된 탐색 결과나 안전 확인 요청이 오면 좌표를 실행하지 않는다', async (t) => {
   for (const response of [
     navigate('type'),
-    navigate('tab', '잘못된 좌표', { x: 1 }),
+    navigate('tab', '잘못된 좌표', { x: 2 }),
     navigate('tab', '잘못된 관찰', { matched: '확인' }),
     { ...propose, output: [{ ...propose.output[0], pending_safety_checks: [{ id: 'check' }] }] },
   ]) {
@@ -423,6 +803,60 @@ test('처음에 찾은 항목과 최종 부재 판정이 충돌하면 없다고 
   assert.match(reports.at(-1).error, /검토 대기 3건/);
   assert.doesNotMatch(reports.at(-1).error, /검토할 게 없어/);
 });
+
+winTest(
+  '새 창을 열고 검색할 때 같은 위임에서 새 창으로 대상을 바꾸고 최종 결과까지 확인한다',
+  async (t) => {
+    const browser = openWindow(t);
+    const next = { ...browser, root: 8 };
+    const query = '이세계 아이돌';
+    const summary = `크롬 새 창을 열어 ${query} 검색 결과를 보여 줘`;
+    const actions = [
+      { type: 'keypress', keys: ['CTRL', 'N'] },
+      { type: 'type', text: query },
+      { type: 'keypress', keys: ['ENTER'] },
+    ];
+    const { start, inputs, create, reports, approvals } = setup(
+      t,
+      ...actions.map((action) => ({
+        ...propose,
+        output: [{ ...propose.output[0], actions: [action] }],
+      })),
+      review('completed', '검색 결과가 표시됐어.'),
+    );
+    inputs.prepare.mock.mockImplementation(async (id, _png, [action]) => ({
+      id,
+      windows: ['브라우저'],
+      defaultWindowIndex: 0,
+      keyboard: action.type === 'type' ? '텍스트 입력' : action.keys.join('+'),
+    }));
+    const task = start('actions', { targetApp: '크롬', targetAppName: 'Google Chrome', summary });
+    await flush();
+    for (let i = 0; i < actions.length; i++) {
+      assert.equal(approvals[i].request.taskNumber, task.number);
+      assert.equal(inputs.runTaskInput.mock.callCount(), i);
+      if (i === 0) {
+        windows.foreground = () => next.root;
+        windows.inspect.mock.mockImplementation((handle) =>
+          handle === next.root ? next : browser,
+        );
+      }
+      approvals[i].resolve({ kind: 'keyboard', windowIndex: 0 });
+      await flush();
+    }
+    assert.deepEqual(
+      inputs.prepare.mock.calls.map((call) => call.arguments[5].root),
+      [7, 8, 8],
+    );
+    assert.equal(create.mock.callCount(), 4);
+    assert.ok(
+      create.mock.calls.every((call) => JSON.stringify(call.arguments[0].input).includes(summary)),
+    );
+    assert.ok(reports.every((report) => report.id === task.id));
+    assert.equal(reports.at(-1).status, 'completed');
+    assert.equal(reports.at(-1).result, '검색 결과가 표시됐어.');
+  },
+);
 
 test('키 입력 승인 후 같은 작업의 탐색은 자동으로 이어가고 제출은 다시 묻는다', async (t) => {
   const keyboard = { type: 'keypress', keys: ['CTRL', 'F'] };

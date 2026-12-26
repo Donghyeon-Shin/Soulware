@@ -39,7 +39,7 @@ export function startOrchestrator(
 }
 
 function computerUseReport(task: Task): TaskReport {
-  const { id, number, status, result, error } = task;
+  const { id, number, status, result, error, question } = task;
   return {
     id,
     number,
@@ -49,6 +49,7 @@ function computerUseReport(task: Task): TaskReport {
       task.analysis?.intent === 'retry' ? (task.analysis.targetTaskNumber ?? undefined) : undefined,
     result,
     error,
+    question,
     liveResult: llmLiveResult(task),
   };
 }
@@ -60,6 +61,8 @@ function decideTaskUpdate(outcome: ComputerUseOutcome): TaskUpdate {
       return { status: 'completed', result: outcome.result };
     case 'blocked':
       return { status: 'failed', error: outcome.error, screenSteps: outcome.screenSteps };
+    case 'ask':
+      return { status: 'clarifying', question: outcome.question };
     case 'denied':
     case 'cancelled':
       return { status: 'cancelled' };
@@ -94,7 +97,24 @@ function startComputerUseTask(
   if (!started) return;
   const { signal, source } = started;
   const prior = analysis.intent === 'retry' ? source : undefined;
+  // 같은 앱의 추가 이동에만 앞서 Windows에서 확인한 이동 방향과 거리를 알려 준다.
+  const previousMove =
+    analysis.intent === 'followUp' &&
+    analysis.windowMove &&
+    analysis.targetAppName &&
+    source?.analysis?.windowMove &&
+    source.analysis.targetAppName === analysis.targetAppName
+      ? source.result
+      : undefined;
+  const moveGoal = previousMove ? `${goal}\n직전 이동 결과 (참고용) · ${previousMove}` : goal;
+  const answered =
+    analysis.intent === 'clarify' &&
+    analysis.answerTo === analysis.targetTaskNumber &&
+    analysis.answerTo
+      ? manager.list()[analysis.answerTo - 1]
+      : undefined;
   let current = started.task;
+  let windowStatus: string | undefined;
 
   function publish(change: TaskUpdate) {
     // 이미 취소되거나 다른 발화로 대체된 위임에는 결과를 다시 보내지 않음.
@@ -102,20 +122,35 @@ function startComputerUseTask(
     const updated = manager.update(id, change);
     if (!updated) return;
     current = updated;
-    onUpdate(computerUseReport(updated));
+    onUpdate({ ...computerUseReport(updated), windowStatus });
   }
 
   const step = computerUse.runStep(
     {
       taskNumber: number,
-      goal,
+      goal: moveGoal.length <= 500 ? moveGoal : goal,
       screenMode,
+      targetApp: analysis.targetApp,
+      targetAppName: analysis.targetAppName,
+      windowAction: analysis.windowAction,
+      windowMove: analysis.windowMove,
+      useForeground:
+        answered?.executor === 'computerUse' &&
+        answered.analysis?.targetApp === analysis.targetApp &&
+        answered.analysis?.targetAppName === analysis.targetAppName,
       originalRequest: task.originalRequest,
-      previousRequest: prior?.originalRequest,
+      previousRequest: prior?.originalRequest ?? answered?.originalRequest,
       previousSteps: prior?.screenSteps,
     },
     signal,
-    (status) => publish({ status, executor: 'computerUse', instruction: goal }),
+    (status, prepared) => {
+      if (prepared) {
+        windowStatus = prepared;
+        onUpdate({ ...computerUseReport(current), windowStatus });
+      } else {
+        publish({ status, executor: 'computerUse', instruction: goal });
+      }
+    },
   );
   void step.then((outcome) => {
     publish(signal.aborted ? { status: 'cancelled' } : decideTaskUpdate(outcome));

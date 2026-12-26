@@ -160,11 +160,10 @@ export function createTaskManager(onStatusChange?: () => void) {
     const target = analysis.targetTaskNumber;
     if (analysis.executor !== 'computerUse' || !target || target >= currentNumber) return;
     const source = list()[target - 1];
-    if (
-      source?.status === 'failed' &&
-      source.analysis?.executor === 'computerUse' &&
-      source.analysis.screenMode
-    )
+    if (source?.status !== 'failed') return;
+    if (source.analysis?.executor === 'computerUse' && source.analysis.screenMode) return source;
+    // 분석에서 멈춘 요청에는 복원할 실행 계획이 없다. 이번 분석이 원문을 다시 해석한다.
+    if (analysis.intent === 'retry' && !source.analysis && source.originalRequest?.trim())
       return source;
   }
 
@@ -223,11 +222,50 @@ export function createTaskManager(onStatusChange?: () => void) {
 
     // “다시 봐 줘”처럼 이번 발화에 대상이 없어도 원래 목표와 조작 범위를 유지한다.
     if (analysis.intent === 'retry') {
-      const prior = failedScreenTask(analysis, task.number)?.analysis;
-      if (!prior) {
+      const source = failedScreenTask(analysis, task.number);
+      if (!source) {
         return update(id, { status: 'clarifying', question: '어떤 화면 작업을 다시 확인할까?' });
       }
-      analysis = { ...analysis, summary: prior.summary, screenMode: prior.screenMode };
+      const prior = source.analysis;
+      if (prior)
+        analysis = {
+          ...analysis,
+          summary: prior.summary,
+          screenMode: prior.screenMode,
+          targetApp: prior.targetApp,
+          targetAppName: prior.targetAppName,
+          windowAction: prior.windowAction,
+          windowMove: prior.windowMove,
+        };
+    }
+    // 완료된 창 이동의 폭이나 방향을 정정하면 새 승인으로 이어갈 후속 이동이다.
+    if (analysis.intent === 'correct' && analysis.windowMove && analysis.targetTaskNumber) {
+      const prior = list()[analysis.targetTaskNumber - 1];
+      if (
+        prior?.status === 'completed' &&
+        prior.analysis?.windowMove &&
+        prior.analysis.targetAppName === analysis.targetAppName &&
+        analysis.targetAppName
+      ) {
+        analysis = { ...analysis, intent: 'followUp' };
+      }
+    }
+    // 사용자가 창 선택·모니터 이동을 마쳤다고 답한 경우 원래 작업 범위를 유지한다.
+    const windowRequest = waiting?.analysis;
+    if (
+      analysis.intent === 'clarify' &&
+      waiting?.executor === 'computerUse' &&
+      analysis.targetTaskNumber === waiting.number &&
+      windowRequest?.targetApp &&
+      analysis.executor === 'computerUse' &&
+      (!analysis.targetApp || analysis.targetApp === windowRequest.targetApp)
+    ) {
+      analysis = {
+        ...windowRequest,
+        intent: 'clarify',
+        answerTo: waiting.number,
+        targetTaskNumber: waiting.number,
+      };
     }
     const current = update(id, { status: 'analyzed', analysis });
     if (!current) return;
@@ -274,7 +312,14 @@ export function createTaskManager(onStatusChange?: () => void) {
     if (intent === 'status') {
       return update(id, {
         status: 'completed',
-        result: [`위임 #${target.number}`, taskStatusLabels[target.status], target.question]
+        result: [
+          `위임 #${target.number}`,
+          taskStatusLabels[target.status],
+          target.question,
+          target.status === 'failed' && !target.analysis
+            ? '요청 분석 단계에서 중단되어 실행 전'
+            : undefined,
+        ]
           .filter(Boolean)
           .join(' · '),
       });

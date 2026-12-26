@@ -19,6 +19,7 @@ const shortcuts = new Map<string, [string, ...number[]]>([
   ['CTRL+A', ['Ctrl + A', 0x11, 0x41]],
   ['CTRL+F', ['Ctrl + F', 0x11, 0x46]],
   ['CTRL+L', ['Ctrl + L', 0x11, 0x4c]],
+  ['CTRL+N', ['Ctrl + N', 0x11, 0x4e]],
   ['SHIFT+TAB', ['Shift + Tab', 0x10, 0x09]],
 ]);
 
