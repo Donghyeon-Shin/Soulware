@@ -1,0 +1,176 @@
+import { useEffect, useRef, useState } from 'react';
+import { AppWindow, Camera, RefreshCw, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { Button } from '~/components/ui/button';
+import { captureWindow } from '~/lib/capture';
+import type { CaptureWindow } from '../../../src/computerUse/capture';
+
+type CapturePreviewProps = {
+  onClose: () => void;
+  onEvent: (message: string) => void;
+};
+
+export default function CapturePreview({ onClose, onEvent }: CapturePreviewProps) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const capture = useRef<AbortController | null>(null);
+  const [windows, setWindows] = useState<CaptureWindow[]>([]);
+  const [preview, setPreview] = useState<CaptureWindow>();
+  const [zoom, setZoom] = useState(false);
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+
+  async function refresh() {
+    setPreview(undefined);
+    if (canvas.current) canvas.current.width = 0;
+    setBusy('열려 있는 창을 찾고 있어요.');
+    setError('');
+    try {
+      setWindows(await window.windowCapture!.list());
+    } catch {
+      setWindows([]);
+      setError('창 목록을 불러오지 못했어요.');
+    } finally {
+      setBusy('');
+    }
+  }
+
+  useEffect(() => {
+    dialog.current?.showModal();
+    void refresh();
+    function closeWhenHidden() {
+      if (document.hidden) dialog.current?.close();
+    }
+    document.addEventListener('visibilitychange', closeWhenHidden);
+    return () => {
+      capture.current?.abort();
+      document.removeEventListener('visibilitychange', closeWhenHidden);
+    };
+  }, []);
+
+  async function take(target: CaptureWindow) {
+    const image = canvas.current;
+    if (!image || busy) return;
+    const controller = new AbortController();
+    capture.current = controller;
+    setBusy('선택한 창을 캡처하고 있어요.');
+    setError('');
+    setZoom(false);
+    try {
+      await captureWindow(target, image, controller.signal);
+      setPreview(target);
+      onEvent(`화면 캡처 · 미리보기 완료 (${image.width} × ${image.height})`);
+    } catch (reason) {
+      if (controller.signal.aborted) return;
+      setPreview(undefined);
+      image.width = 0;
+      setError(
+        reason instanceof DOMException && reason.name === 'NotFoundError'
+          ? '창이 닫혔거나 제목이 바뀌었어요. 목록을 새로고침해 주세요.'
+          : '캡처하지 못했어요. 창이 최소화되어 있거나 캡처가 제한된 창일 수 있어요.',
+      );
+    } finally {
+      setBusy('');
+    }
+  }
+
+  return (
+    <dialog
+      ref={dialog}
+      onClose={onClose}
+      closedby='any'
+      aria-labelledby='capture-title'
+      className='m-auto w-[calc(100%-2rem)] overflow-hidden rounded-2xl border border-border bg-card text-card-foreground shadow-2xl backdrop:bg-black/65'
+    >
+      <div className='flex max-h-[85vh] flex-col'>
+        <header className='flex items-center gap-2.5 border-b border-border py-3 pr-3 pl-5'>
+          <Camera className='text-primary' />
+          <h2 id='capture-title' className='mr-auto text-base font-semibold'>
+            {preview ? '캡처 미리보기' : '캡처할 창 선택'}
+          </h2>
+          <Button
+            variant='ghost'
+            size='icon-sm'
+            disabled={!!busy}
+            aria-label={preview ? '다시 캡처' : '창 목록 새로고침'}
+            title={preview ? '다시 캡처' : '창 목록 새로고침'}
+            onClick={() => (preview ? take(preview) : refresh())}
+          >
+            <RefreshCw className={busy ? 'animate-spin' : ''} />
+          </Button>
+          <Button
+            variant='ghost'
+            size='icon-sm'
+            aria-label='캡처 닫기'
+            onClick={() => dialog.current?.close()}
+          >
+            <X />
+          </Button>
+        </header>
+        <div className='entries space-y-3 px-4'>
+          {busy && (
+            <p role='status' className='py-5 text-center text-muted-foreground'>
+              {busy}
+            </p>
+          )}
+          {error && (
+            <p role='alert' className='text-destructive'>
+              {error}
+            </p>
+          )}
+          {!busy && !preview && (
+            <div className='space-y-1'>
+              {!windows.length && !error && (
+                <p className='py-5 text-center'>캡처할 수 있는 창이 없어요.</p>
+              )}
+              {windows.map((item) => (
+                <button
+                  key={item.id}
+                  title={item.name}
+                  onClick={() => take(item)}
+                  className='group flex w-full gap-3 rounded-lg border border-transparent px-3 py-3 text-left text-foreground hover:border-primary/25 hover:bg-primary/5'
+                >
+                  <AppWindow className='shrink-0 text-primary' />
+                  <span className='min-w-0 flex-1 truncate'>{item.name}</span>
+                  <span className='text-xs text-muted-foreground group-hover:text-primary'>
+                    캡처
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+          <div
+            hidden={!preview || !!busy}
+            className='max-h-[50vh] overflow-auto rounded-lg border border-border bg-background'
+          >
+            <canvas
+              ref={canvas}
+              aria-label='선택한 창의 캡처 이미지'
+              className={zoom ? 'block max-w-none' : 'mx-auto block max-h-[48vh] max-w-full'}
+            />
+          </div>
+          {preview && !busy && (
+            <div className='flex items-center gap-2'>
+              <div className='min-w-0 flex-1'>
+                <p title={preview.name} className='truncate text-foreground'>
+                  {preview.name}
+                </p>
+                <p className='mt-1 text-xs text-muted-foreground'>
+                  {canvas.current?.width} × {canvas.current?.height} px
+                </p>
+              </div>
+              <Button size='sm' variant='outline' onClick={() => setZoom(!zoom)}>
+                {zoom ? <ZoomOut /> : <ZoomIn />} {zoom ? '창에 맞춤' : '원본 크기'}
+              </Button>
+              <Button size='sm' onClick={refresh}>
+                다른 창
+              </Button>
+            </div>
+          )}
+        </div>
+        <p className='border-t border-border px-5 py-3 text-xs text-muted-foreground'>
+          선택한 창만 한 번 캡처해요. 파일로 저장하거나 외부로 전송하지 않아요.
+        </p>
+      </div>
+    </dialog>
+  );
+}

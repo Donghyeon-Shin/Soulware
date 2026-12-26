@@ -13,6 +13,7 @@ import { defaultExpression, isExpression } from '../../app/lib/status/expression
 import { isTaskContext } from '../../app/lib/transcript';
 import { checkCodexLogin } from '../codex';
 import { askInWindow } from '../codex/approval';
+import { setupWindowCapture } from '../computerUse/capture';
 import { createTaskManager } from '../task';
 import { analyzeTask } from '../task/analyze';
 import { codexReport, startCodexTask } from '../task/codex';
@@ -255,26 +256,28 @@ app.whenReady().then(() => {
   win.webContents.on('did-start-loading', disconnectLive);
   win.webContents.on('render-process-gone', disconnectLive);
 
-  // 현재 앱의 메인 화면에서 요청한 마이크만 허용
-  // 음성 권한 요청 확인
+  // 개발 패널에서 선택한 창의 영상 한 번과 기존 마이크 권한만 허용
+  const captureReady =
+    !app.isPackaged && devURL ? setupWindowCapture(win, pageURL, isAppFrame) : () => false;
   session.setPermissionCheckHandler(
     (sender, permission, _origin, details) =>
       sender === win.webContents &&
       details.isMainFrame &&
-      details.requestingUrl === pageURL && // 마이크 권한을 요청한 페이지가 Soulware 앱 내부인지 확인
-      permission === 'media' &&
-      details.mediaType === 'audio',
+      details.requestingUrl === pageURL &&
+      ((permission === 'media' && details.mediaType === 'audio') ||
+        (permission === 'display-capture' && captureReady())),
   );
-  // 음성 권한 요청의 승인 여부 확인
   session.setPermissionRequestHandler((sender, permission, allow, details) => {
     allow(
       sender === win.webContents &&
         details.isMainFrame &&
         details.requestingUrl === pageURL &&
-        permission === 'media' &&
         'mediaTypes' in details &&
         details.mediaTypes?.length === 1 &&
-        details.mediaTypes[0] === 'audio',
+        ((permission === 'media' && details.mediaTypes[0] === 'audio') ||
+          (permission === 'display-capture' &&
+            details.mediaTypes[0] === 'video' &&
+            captureReady())),
     );
   });
 

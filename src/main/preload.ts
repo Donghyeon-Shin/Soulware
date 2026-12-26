@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { ApprovalDecision, CodexLoginStatus } from '../../app/lib/status/codex';
 import type { Expression } from '../../app/lib/status/expression';
 import type { Mouth } from '../../app/lib/vrm/lipSync';
+import type { CaptureWindow } from '../computerUse/capture';
 import type { Task, TaskContext, TaskReport } from '../task/types';
 import type { LiveAnswer } from './openai';
 
@@ -48,6 +49,13 @@ const codex = {
   previewApproval: (): Promise<ApprovalDecision> => ipcRenderer.invoke('codex:preview-approval'),
 };
 
+// 창 캡처
+const windowCapture = {
+  list: (): Promise<CaptureWindow[]> => ipcRenderer.invoke('capture:list'),
+  select: (target: CaptureWindow): Promise<boolean> => ipcRenderer.invoke('capture:select', target),
+};
+
+if (import.meta.env.DEV) contextBridge.exposeInMainWorld('windowCapture', windowCapture);
 contextBridge.exposeInMainWorld('codex', codex);
 contextBridge.exposeInMainWorld('windowControls', windowControls);
 contextBridge.exposeInMainWorld('liveSession', liveSession);
@@ -55,6 +63,7 @@ contextBridge.exposeInMainWorld('liveSession', liveSession);
 declare global {
   interface Window {
     codex: typeof codex;
+    windowCapture?: typeof windowCapture;
     windowControls: typeof windowControls;
     liveSession: typeof liveSession;
   }

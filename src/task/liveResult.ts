@@ -6,7 +6,7 @@ const shortAnswerLength = 200;
 const logOnly = '작업 결과는 이벤트 로그에서 확인할 수 있어요.';
 const privateData = /\b[a-z]:[\\/]|\\\\|\.env\b|\bsk-[\w-]{16,}|-----BEGIN .*PRIVATE KEY-----/i;
 
-// GPT-Live 전용 인코딩을 확인할 수 없어 o200k_base로 추정. 특수 토큰 표기도 일반 텍스트로 센다.
+// GPT-Live 전용 인코딩을 확인할 수 없어 o200k_base로 추정. 특수 토큰 표기도 일반 텍스트로 셈
 function fitsCommentary(text: string, limit = maxCommentaryTokens) {
   const options = { disallowedSpecial: new Set<string>() };
   return isWithinTokenLimit(text, limit, options) !== false;

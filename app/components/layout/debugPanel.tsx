@@ -3,12 +3,14 @@ import {
   Activity,
   BellRing,
   Bot,
+  Camera,
   ChevronRight,
   MessageSquareText,
   Trash2,
   UserRound,
 } from 'lucide-react';
 import { Button } from '~/components/ui/button';
+import CapturePreview from './capturePreview';
 import LlmAnswer, { type Answer } from './llmAnswer';
 import { codexLoginLabels } from '~/lib/status/codex';
 import type { TranscriptLine } from '~/lib/transcript';
@@ -56,6 +58,7 @@ export default function DebugPanel({
   const [showChat, setShowChat] = useState(false);
   const [checkingCodex, setCheckingCodex] = useState(false);
   const [previewing, setPreviewing] = useState(false);
+  const [showCapture, setShowCapture] = useState(false);
   const log = useLogScroll(!showChat, events);
   const chat = useLogScroll(showChat, transcript);
 
@@ -109,6 +112,20 @@ export default function DebugPanel({
         <div className='ml-auto flex items-center gap-2'>
           {import.meta.env.DEV && !showChat && (
             <Button
+              id='preview-capture'
+              variant='outline'
+              size='icon-sm'
+              className='size-7'
+              title='화면 캡처 미리보기'
+              aria-label='화면 캡처 미리보기'
+              disabled={!window.windowCapture}
+              onClick={() => setShowCapture(true)}
+            >
+              <Camera className='size-3.5' />
+            </Button>
+          )}
+          {import.meta.env.DEV && !showChat && (
+            <Button
               id='preview-approval'
               variant='outline'
               size='sm'
@@ -149,6 +166,9 @@ export default function DebugPanel({
           </Button>
         </div>
       </nav>
+      {import.meta.env.DEV && showCapture && (
+        <CapturePreview onClose={() => setShowCapture(false)} onEvent={onEvent} />
+      )}
       <div
         id='log'
         {...log}
