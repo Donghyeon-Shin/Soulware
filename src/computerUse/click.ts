@@ -1,6 +1,9 @@
 import { nativeImage, screen, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import timers from 'node:timers/promises';
-import type { ComputerAction } from 'openai/resources/responses/responses';
+import type {
+  ComputerAction,
+  ResponseComputerToolCall,
+} from 'openai/resources/responses/responses';
 import { listWindows, type ScreenFrame, type setupWindowCapture } from './capture.ts';
 import { createWindowsKeyboard, keyboardLabel } from './windowsKeyboard.ts';
 import { createWindowsMouse, type PointerAction } from './windowsMouse.ts';
@@ -13,6 +16,13 @@ export type InputOffer =
 
 // 입력 전 중단이면 frame을 생략하고, 입력은 보냈지만 화면을 못 받았으면 null이다.
 export type InputResult = { message: string; frame?: ScreenFrame | null };
+
+export type InputReview = {
+  goal: string;
+  call?: ResponseComputerToolCall;
+  sent: ComputerAction[];
+  message: string;
+};
 
 const stopped = '입력을 취소했어요.';
 
@@ -30,11 +40,18 @@ function displayState(display: Electron.Display) {
   return { id: display.id, bounds, key };
 }
 
-type Capture = { id: number; expires: number; display: ReturnType<typeof displayState> };
+type Capture = {
+  id: number;
+  expires: number;
+  display: ReturnType<typeof displayState>;
+  review?: InputReview;
+};
 type PendingInput = {
   id: number;
   capture: Capture;
   targets: WindowTarget[];
+  first: ComputerAction;
+  context?: Pick<InputReview, 'goal' | 'call'>;
   pointer?: PointerAction;
   keyboard?: ComputerAction;
 };
@@ -159,6 +176,7 @@ export function setupInput(
 
   function cancel() {
     offer = undefined;
+    if (capture) capture.review = undefined;
     running?.abort();
   }
 
@@ -179,13 +197,23 @@ export function setupInput(
     }
   }
 
+  // 입력 직후 얻은 화면에서만 한 번 결과를 판단한다.
+  function takeReview(id: number): InputReview | undefined {
+    if (!capture?.review || capture.id !== id) return;
+    const review = capture.review;
+    capture.review = undefined;
+    if (!captureProblem(capture)) return review;
+  }
+
   async function prepare(
     id: number,
     png: ArrayBuffer,
     actions: ComputerAction[],
     signal?: AbortSignal,
+    context?: Pick<InputReview, 'goal' | 'call'>,
   ): Promise<InputOffer> {
     offer = undefined;
+    if (capture) capture.review = undefined;
     const first = actions[0];
     if (!capture || id !== capture.id)
       return { reason: 'Windows 전체 화면 캡처에서만 입력할 수 있어요.' };
@@ -204,7 +232,7 @@ export function setupInput(
           .map((source) => windows!.fromSource(source.id, frame.display.bounds))
           .filter((target) => target !== undefined);
         if (!targets.length) return { reason: '이 모니터에 입력할 수 있는 창이 없어요.' };
-        offer = { id: ++sequence, capture: frame, targets, keyboard: first };
+        offer = { id: ++sequence, capture: frame, targets, first, context, keyboard: first };
         return { id: offer.id, windows: targets.map((target) => target.title), keyboard: label };
       }
       const pointer = first && toPointer(png, frame.display.bounds, first);
@@ -238,6 +266,8 @@ export function setupInput(
         id: ++sequence,
         capture: frame,
         targets,
+        first,
+        context,
         pointer,
         keyboard: label ? actions[1] : undefined,
       };
@@ -275,6 +305,7 @@ export function setupInput(
       const stop = () => controller.abort();
       let restorePanel: (() => void) | undefined;
       let sentMessage = '';
+      const sent: ComputerAction[] = [];
       const escape = (event: Electron.Event, input: Electron.Input) => {
         if (input.key === 'Escape') {
           event.preventDefault();
@@ -332,24 +363,27 @@ export function setupInput(
             !!windows?.isForeground(target) && isAppFrame(event) && panel.isVisible();
           if (!(await mouse?.run(pointer, controller.signal, active)))
             return { message: `${name} 입력을 완료하지 못했어요. 다시 캡처해 주세요.` };
+          // 모델에는 Windows 물리 좌표로 변환하기 전의 캡처 좌표를 전달
+          sent.push(pending.first);
           sentMessage =
             pointer.type === 'drag' ? '드래그를 한 번 보냈어요.' : `${name}을 한 번 보냈어요.`;
         } else if (!windows.focus(target)) {
           return { message: '선택한 창을 활성화할 수 없어 키보드 입력을 중단했어요.' };
         }
-        if (kind === 'keyboard') {
+        if (kind === 'keyboard' && pending.keyboard) {
           await timers.setTimeout(150, undefined, { signal: controller.signal });
           if (!isAppFrame(event) || !panel.isVisible()) return { message: sentMessage || stopped };
           let error;
           if (!windows.hasFocus(target))
             error = '대상 창의 포커스를 확인하지 못해 키보드 입력을 중단했어요.';
-          else if (!pending.keyboard || !keyboard?.send(pending.keyboard))
+          else if (!keyboard?.send(pending.keyboard))
             error = '키보드 입력을 완료하지 못했어요. 대상 창을 확인해 주세요.';
           // 클릭만 전달된 경우에도 변경된 화면을 보여 줌.
           if (error) {
             if (!pointer) return { message: error };
             sentMessage = `클릭은 보냈어요. ${error}`;
           } else {
+            sent.push(pending.keyboard);
             sentMessage = pointer
               ? '클릭과 키보드 입력을 한 번씩 보냈어요.'
               : '키보드 입력을 한 번 보냈어요.';
@@ -366,6 +400,7 @@ export function setupInput(
           id: next.frame.id,
           display: displayState(next.display),
           expires: Date.now() + 90_000,
+          review: pending.context && { ...pending.context, sent, message: sentMessage },
         };
         return { message: sentMessage, frame: next.frame };
       } catch {
@@ -383,5 +418,5 @@ export function setupInput(
     },
   );
 
-  return { captured, prepare, cancel };
+  return { captured, prepare, takeReview, cancel };
 }

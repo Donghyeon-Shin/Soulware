@@ -259,3 +259,164 @@ test('빈 목표는 보내지 않고 추가 질문에 자동으로 응답하지 
   assert.match(question.answer, /어떤 창/);
   assert.equal(create.mock.callCount(), 1);
 });
+
+const click = { type: 'click', button: 'left', x: 0, y: 0 };
+const type = { type: 'type', text: '예시' };
+const receipt = {
+  goal: '검색창에 예시 입력',
+  call: { ...computerCall([click]), call_id: 'call_click', id: 'cu_click' },
+  sent: [click],
+  message: '왼쪽 클릭을 한 번 보냈어요.',
+};
+
+test('결과 확인은 새 화면 번호와 원래 목표를 사용하고 새 제안만 준비한다', async (t) => {
+  const panel = new EventEmitter();
+  const ipc = new EventEmitter();
+  let analyze;
+  ipc.handle = (_, handler) => {
+    analyze = handler;
+  };
+  panel.webContents = Object.assign(new EventEmitter(), { ipc });
+  panel.isVisible = () => true;
+  let saved = receipt;
+  const inputs = {
+    cancel() {
+      saved = undefined;
+    },
+    takeReview(id) {
+      if (id !== 4) return;
+      const record = saved;
+      saved = undefined;
+      return record;
+    },
+    prepare: t.mock.fn(async () => ({ id: 8, windows: ['테스트'], keyboard: '텍스트 입력' })),
+  };
+  const next = { ...computerCall([type]), call_id: 'call_next' };
+  const create = t.mock.fn(async () => ({ status: 'completed', output: [next] }));
+  setupScreenAnalysis(panel, { responses: { create } }, () => true, inputs);
+  assert.ok((await analyze({}, image, '', 'review', 3)).error);
+  const result = await analyze({}, image, '다른 요청', 'review', 4);
+  assert.equal(result.input.id, 8);
+  assert.equal(result.call, undefined);
+  assert.equal(create.mock.calls[0].arguments[0].input[0].content, receipt.goal);
+  const [id, png, actions, , context] = inputs.prepare.mock.calls[0].arguments;
+  assert.equal(id, 4);
+  assert.equal(png, image);
+  assert.deepEqual(actions, [type]);
+  assert.deepEqual(context, { goal: receipt.goal, call: next });
+  assert.ok((await analyze({}, image, '', 'review', 4)).error);
+  assert.equal(create.mock.callCount(), 1);
+  assert.equal(inputs.prepare.mock.callCount(), 1);
+});
+
+test('결과 확인은 원래 호출에 새 화면 한 장을 연결하고 다음 동작 하나만 제안한다', async (t) => {
+  const next = {
+    ...computerCall([type, { type: 'keypress', keys: ['ENTER'] }]),
+    call_id: 'call_type',
+  };
+  const fetch = t.mock.fn(async () =>
+    Response.json({ object: 'response', status: 'completed', output: [next] }),
+  );
+  const client = new OpenAI({ apiKey: 'test-only', baseURL: 'https://mock.invalid/v1', fetch });
+  const result = await analyzeScreen(client, image, receipt.goal, signal, 'review', receipt);
+  assert.equal(result.next, true);
+  assert.deepEqual(result.actions, [type]);
+  assert.equal(fetch.mock.callCount(), 1);
+  const body = JSON.parse(fetch.mock.calls[0].arguments[1].body);
+  assert.equal(body.store, false);
+  assert.equal(body.text.format.strict, true);
+  assert.deepEqual(body.tools, [{ type: 'computer' }]);
+  assert.deepEqual(body.input, [
+    { role: 'user', content: receipt.goal },
+    receipt.call,
+    {
+      type: 'computer_call_output',
+      call_id: 'call_click',
+      output: {
+        type: 'computer_screenshot',
+        image_url: 'data:image/png;base64,' + png,
+        detail: 'original',
+      },
+    },
+  ]);
+});
+
+test('클릭만 전송되면 입력하지 않은 문자열과 Enter는 AI 실행 기록에서 제외한다', async (t) => {
+  const partial = {
+    ...receipt,
+    call: {
+      ...receipt.call,
+      actions: [click, { ...type, text: '제안뿐인문구' }, { type: 'keypress', keys: ['ENTER'] }],
+    },
+    message: '클릭 후 포커스를 잃었어요.',
+  };
+  const create = t.mock.fn(async () => ({ status: 'completed', output: [screenshotCall] }));
+  const result = await analyzeScreen(
+    { responses: { create } },
+    image,
+    receipt.goal,
+    signal,
+    'review',
+    partial,
+  );
+  assert.equal(result.status, 'uncertain');
+  assert.equal(create.mock.callCount(), 1);
+  const [body, options] = create.mock.calls[0].arguments;
+  assert.equal(options.maxRetries, 0);
+  assert.equal(body.input[1].content[1].image_url, 'data:image/png;base64,' + png);
+  assert.match(body.input[1].content[0].text, /click.*포커스/);
+  assert.doesNotMatch(JSON.stringify(body.input), /제안뿐인문구|ENTER|computer_call_output/);
+});
+
+test('완료, 진행 불가, 확인 필요를 구분하고 불완전한 근거를 완료로 해석하지 않는다', async () => {
+  for (const status of ['completed', 'blocked', 'uncertain', 'invalid']) {
+    const reason = '화면에서 확인한 근거';
+    const create = async () => ({
+      status: 'completed',
+      output: [],
+      output_text: JSON.stringify({ status, reason }),
+    });
+    const result = await analyzeScreen(
+      { responses: { create } },
+      image,
+      receipt.goal,
+      signal,
+      'review',
+      receipt,
+    );
+    if (status === 'invalid') assert.equal(result.status, 'uncertain');
+    else assert.deepEqual(result, { status, answer: reason });
+    assert.equal(result.actions, undefined);
+  }
+});
+
+test('실행 기록 누락, 안전 확인, 잘못된 좌표, 판단 취소 시 새 제안을 만들지 않는다', async (t) => {
+  const create = t.mock.fn();
+  const client = { responses: { create } };
+  assert.ok((await analyzeScreen(client, image, receipt.goal, signal, 'review')).error);
+  assert.equal(create.mock.callCount(), 0);
+  for (const call of [
+    { ...computerCall([click]), pending_safety_checks: [{ id: 'check' }] },
+    computerCall([click, { ...click, x: 1 }]),
+  ]) {
+    create.mock.mockImplementationOnce(async () => ({ status: 'completed', output: [call] }));
+    const result = await analyzeScreen(client, image, receipt.goal, signal, 'review', receipt);
+    assert.ok(result.error);
+    assert.equal(result.actions, undefined);
+  }
+  const controller = new AbortController();
+  create.mock.mockImplementationOnce(async () => {
+    controller.abort();
+    return { status: 'completed', output: [computerCall([click])] };
+  });
+  const result = await analyzeScreen(
+    client,
+    image,
+    receipt.goal,
+    controller.signal,
+    'review',
+    receipt,
+  );
+  assert.deepEqual(result, { cancelled: true });
+  assert.equal(create.mock.callCount(), 3);
+});

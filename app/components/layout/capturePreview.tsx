@@ -32,7 +32,7 @@ export default function CapturePreview({ mode, onClose, onEvent }: CapturePrevie
   // Computer Use 입력 후 결과 확인을 위한 자동 캡처
   function showAfterInput(frame: ScreenFrame | null, message: string) {
     const image = canvas.current;
-    if (!image || !dialog.current?.open) return;
+    if (!image || !dialog.current?.open) return false;
     setResult(undefined);
     const context = image.getContext('2d');
     if (!frame || !context) {
@@ -40,7 +40,7 @@ export default function CapturePreview({ mode, onClose, onEvent }: CapturePrevie
       setSize(undefined);
       setError(`${message} 화면을 갱신하지 못했어요. 화면만 다시 캡처해 주세요.`);
       onEvent('입력 후 자동 캡처 중단');
-      return;
+      return false;
     }
     const { id, width, height, rgba } = frame;
     image.width = width;
@@ -48,6 +48,7 @@ export default function CapturePreview({ mode, onClose, onEvent }: CapturePrevie
     context.putImageData(new ImageData(new Uint8ClampedArray(rgba), width, height), 0, 0);
     setSize({ id, width, height });
     onEvent(`입력 후 자동 캡처 완료 (${width} × ${height})`);
+    return true;
   }
 
   async function refresh() {

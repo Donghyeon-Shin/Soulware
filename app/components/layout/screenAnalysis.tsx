@@ -5,6 +5,8 @@ import { ActionList, pointerLabel } from './screenActions';
 import type { ScreenAnalysis, ScreenMode } from '../../../src/computerUse/analyze';
 import type { ScreenFrame } from '../../../src/computerUse/capture';
 
+const reviewLabels = { completed: '목표 달성', blocked: '진행 불가', uncertain: '확인 필요' };
+
 // 미리보기와 함께 닫힘
 // Computer Use 시연용 화면 분석 패널
 export default function ScreenAnalysisPanel({
@@ -18,10 +20,10 @@ export default function ScreenAnalysisPanel({
   captureId: number;
   result?: ScreenAnalysis;
   setResult: (result: ScreenAnalysis | undefined) => void;
-  onRecapture: (frame: ScreenFrame | null, message: string) => void;
+  onRecapture: (frame: ScreenFrame | null, message: string) => boolean;
 }) {
   const [question, setQuestion] = useState('');
-  const [pending, setPending] = useState<'analysis' | 'input'>();
+  const [pending, setPending] = useState<'analysis' | 'input' | 'review'>();
   const [inputStatus, setInputStatus] = useState('');
   const [windowIndex, setWindowIndex] = useState<number>();
   const request = useRef<AbortController | null>(null);
@@ -44,21 +46,21 @@ export default function ScreenAnalysisPanel({
     setResult(undefined);
   }
 
-  async function analyze(mode: ScreenMode) {
+  async function analyze(mode: ScreenMode, id = captureId) {
     const image = canvas.current;
     const bridge = window.windowCapture;
     if (!image || !bridge || request.current) return;
-    clearProposal();
+    if (mode !== 'review') clearProposal();
     const controller = new AbortController();
     request.current = controller;
-    setPending('analysis');
+    setPending(mode === 'review' ? 'review' : 'analysis');
     try {
       // 확대 비율과 관계없이 미리보기의 원본 한 장만 전송, 다시 캡처하지 않음.
       const png = await new Promise<Blob | null>((resolve) => image.toBlob(resolve, 'image/png'));
       if (!png) throw new Error('PNG 변환 실패');
       const bytes = await png.arrayBuffer();
       if (controller.signal.aborted) return;
-      const response = await bridge.analyze(bytes, question, mode, captureId);
+      const response = await bridge.analyze(bytes, question, mode, id);
       if (!controller.signal.aborted) setResult(response);
     } catch {
       if (!controller.signal.aborted)
@@ -79,6 +81,7 @@ export default function ScreenAnalysisPanel({
     const controller = new AbortController();
     request.current = controller;
     setPending('input');
+    setInputStatus('');
     // 실행 여부와 관계없이 이 제안은 다시 사용할 수 없음.
     setResult({ actions: proposal.actions });
     try {
@@ -88,11 +91,14 @@ export default function ScreenAnalysisPanel({
         'windows' in offer ? windowIndex : undefined,
       );
       if (controller.signal.aborted) return;
-      if (frame !== undefined) {
-        setWindowIndex(undefined);
-        onRecapture(frame, message);
-      }
       setInputStatus(frame ? `${message} 실행 후 화면으로 갱신했어요.` : message);
+      if (frame === undefined) return;
+      setWindowIndex(undefined);
+      if (onRecapture(frame, message) && frame) {
+        // 캔버스는 이미 갱신됐지만 React의 captureId는 아직 실행 전 값이다.
+        request.current = null;
+        await analyze('review', frame.id);
+      }
     } catch {
       if (!controller.signal.aborted)
         setInputStatus('입력 결과를 확인할 수 없어요. 화면을 확인해 주세요.');
@@ -124,7 +130,7 @@ export default function ScreenAnalysisPanel({
           <Button variant='outline' onClick={() => window.windowCapture?.cancelAnalysis()}>
             <Square className='size-3 fill-current' /> 중지 (Esc)
           </Button>
-        ) : pending === 'analysis' ? (
+        ) : pending ? (
           <Button
             variant='outline'
             onClick={() => {
@@ -151,18 +157,23 @@ export default function ScreenAnalysisPanel({
         )}
       </div>
       <div aria-live='polite'>
-        {pending === 'analysis' && (
+        {(pending === 'analysis' || pending === 'review') && (
           <p className='mb-2 flex items-center gap-2 text-[13px] text-primary'>
-            <LoaderCircle className='size-4 animate-spin' /> OpenAI에 전송하고 분석하는 중이에요.
+            <LoaderCircle className='size-4 animate-spin' />
+            {pending === 'review'
+              ? 'AI가 새 화면에서 실행 결과를 확인하고 있어요.'
+              : 'OpenAI에 전송하고 분석하는 중이에요.'}
           </p>
         )}
         {result && 'answer' in result && (
           <div className='entries mb-2 max-h-[22vh] space-y-1.5 rounded-lg bg-primary/5 px-3'>
-            <h3 className='font-semibold text-primary'>분석 결과</h3>
+            <h3 className='font-semibold text-primary'>
+              {result.status ? reviewLabels[result.status] : '분석 결과'}
+            </h3>
             <p className='wrap-anywhere whitespace-pre-wrap text-foreground'>{result.answer}</p>
           </div>
         )}
-        {proposal && <ActionList actions={proposal.actions} />}
+        {proposal && <ActionList actions={proposal.actions} next={proposal.next} />}
         {offer && 'title' in offer && pointer && (
           <div className={offer.keyboard ? 'mb-2 space-y-2' : 'mb-2 flex items-center gap-2'}>
             <span className='block min-w-0 flex-1 truncate text-[13px]' title={offer.title}>
@@ -220,8 +231,8 @@ export default function ScreenAnalysisPanel({
           <p className='mb-2 text-[13px] text-destructive'>{result.error}</p>
         )}
         <p className='text-xs leading-relaxed text-muted-foreground'>
-          분석·제안 요청 시에만 화면과 질문을 OpenAI에 보내요. 동작 제안은 최대 2회 과금될 수
-          있어요. 실행 후 같은 모니터를 한 번 자동 캡처해요. 텍스트 입력 후 Enter는 누르지 않아요.
+          OpenAI에 화면과 목표를 보내요. 첫 동작 제안은 최대 2회, 실행 후 새 화면과 입력 기록으로
+          결과를 확인할 때마다 1회 과금될 수 있어요. 다음 동작은 직접 눌러야 실행돼요.
         </p>
       </div>
     </section>

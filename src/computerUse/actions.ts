@@ -1,7 +1,13 @@
-import type { ComputerAction, ResponseOutputItem } from 'openai/resources/responses/responses';
+import type {
+  ComputerAction,
+  ResponseComputerToolCall,
+  ResponseOutputItem,
+} from 'openai/resources/responses/responses';
 import type { InputOffer } from './click.ts';
 
-export type ActionPreview = { actions: ComputerAction[]; input?: InputOffer } | { error: string };
+export type ActionPreview =
+  | { actions: ComputerAction[]; input?: InputOffer; next?: boolean }
+  | { error: string };
 
 // Computer Use 동작 제안 Instructions
 export const actionInstructions = [
@@ -20,7 +26,10 @@ export function readActions(
   output: ResponseOutputItem[],
   width: number,
   height: number,
-): ActionPreview | { screenshotCallId: string } | undefined {
+):
+  | (ActionPreview & { call?: ResponseComputerToolCall })
+  | { screenshotCallId: string }
+  | undefined {
   const calls = output.filter((item) => item.type === 'computer_call');
   if (!calls.length) return;
 
@@ -47,6 +56,8 @@ export function readActions(
     }
     return { screenshotCallId: callId };
   }
+  // 응답에 도구 호출이 여러 개면 하나의 호출에 전체 실행 결과를 연결하지 않는다.
+  if (calls.length === 1 && calls[0].call_id) return { actions, call: calls[0] };
   return { actions };
 }
 

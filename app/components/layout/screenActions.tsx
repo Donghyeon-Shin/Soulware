@@ -52,10 +52,12 @@ function describe(action: ComputerAction) {
 }
 
 // Computer Use 제안한 동작 목록
-export function ActionList({ actions }: { actions: ComputerAction[] }) {
+export function ActionList({ actions, next }: { actions: ComputerAction[]; next?: boolean }) {
   return (
     <div className='entries mb-2 max-h-[22vh] space-y-1.5 rounded-lg bg-primary/5 px-3 py-2'>
-      <h3 className='font-semibold text-primary'>제안한 동작 · 캡처 기준 (x, y) px</h3>
+      <h3 className='font-semibold text-primary'>
+        {next ? '목표 달성 전 · 다음 동작' : '제안한 동작'} · 캡처 기준 (x, y) px
+      </h3>
       <ol className='space-y-1'>
         {actions.map((action, i) => (
           <li key={i} className='flex gap-2 text-foreground'>

@@ -75,7 +75,7 @@ const { absoluteAxis } = await import('../src/computerUse/windowsMouse.ts');
 const action = { type: 'click', button: 'left', x: 60, y: 45 };
 const frame = {};
 
-function setup(t) {
+function setup(t, context) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100 });
   send.mock.resetCalls();
   windows.SetForegroundWindow.mock.resetCalls();
@@ -102,7 +102,7 @@ function setup(t) {
   const clicks = setupInput(panel, (event) => event === frame, recapture);
   clicks.captured(3, display);
   const prepare = (first = action, ...rest) =>
-    clicks.prepare(3, new ArrayBuffer(0), [first, ...rest]);
+    clicks.prepare(3, new ArrayBuffer(0), [first, ...rest], undefined, context);
   return {
     panel,
     clicks,
@@ -348,8 +348,48 @@ for (const [title, actions, kind] of [
   );
 }
 
+for (const [title, actions, kind, sent] of [
+  ['클릭만 선택', [action, textAction, enter], 'pointer', [action]],
+  ['클릭 후 입력', [action, textAction, enter], 'keyboard', [action, textAction]],
+  ['키보드 단독', [textAction, enter], 'keyboard', [textAction]],
+]) {
+  winTest(title + ' 시 새 화면에서 실제로 보낸 동작만 한 번 확인할 수 있다', async (t) => {
+    const context = {
+      goal: '소울 검색',
+      call: { type: 'computer_call', call_id: 'call_test', actions },
+    };
+    const { clicks, prepare, run } = setup(t, context);
+    const offer = await prepare(...actions);
+    assert.equal(clicks.takeReview(3), undefined);
+    const result = run(frame, offer.id, kind, 0);
+    await advanceInput(t);
+    const reply = await result;
+    assert.equal(clicks.takeReview(3), undefined);
+    assert.deepEqual(clicks.takeReview(reply.frame.id), {
+      ...context,
+      sent,
+      message: reply.message,
+    });
+    assert.equal(clicks.takeReview(reply.frame.id), undefined);
+  });
+}
+
+for (const reason of ['취소', '수동 캡처', '새 제안', '만료']) {
+  winTest(reason + ' 후 이전 입력으로 결과를 판단할 수 없다', async (t) => {
+    const { clicks, prepare, run } = setup(t, { goal: '클릭' });
+    const result = run(frame, (await prepare()).id, 'pointer');
+    await advanceInput(t);
+    const { id } = (await result).frame;
+    if (reason === '취소') clicks.cancel();
+    if (reason === '수동 캡처') clicks.captured(5, display);
+    if (reason === '새 제안') await clicks.prepare(id, new ArrayBuffer(0), [action]);
+    if (reason === '만료') t.mock.timers.tick(90_000);
+    assert.equal(clicks.takeReview(id), undefined);
+  });
+}
+
 winTest('재캡처 실패 시 입력 성공을 보존하고 이전 제안을 다시 실행하지 않는다', async (t) => {
-  const { prepare, run, recapture } = setup(t);
+  const { clicks, prepare, run, recapture } = setup(t, { goal: '클릭' });
   recapture.mock.mockImplementationOnce(async () => {
     throw new Error('capture failed');
   });
@@ -359,6 +399,8 @@ winTest('재캡처 실패 시 입력 성공을 보존하고 이전 제안을 다
   const reply = await result;
   assert.equal(reply.frame, null);
   assert.match(reply.message, /보냈어요/);
+  assert.equal(clicks.takeReview(3), undefined);
+  assert.equal(clicks.takeReview(4), undefined);
   await run(frame, offer.id, 'pointer');
   assert.equal(send.mock.callCount(), 1);
   assert.equal(recapture.mock.callCount(), 1);
@@ -526,12 +568,14 @@ for (const [name, method, replacement] of [
 }
 
 winTest('클릭 직후 대상이 바뀌면 텍스트를 보내지 않는다', async (t) => {
-  const { prepare, execute, recapture } = setup(t);
+  const { clicks, prepare, execute, recapture } = setup(t, { goal: '소울 입력' });
   const { id } = await prepare(action, textAction);
   t.mock.method(windows, 'GetForegroundWindow', () => 999);
   const result = execute(frame, id, 'keyboard');
   await advanceInput(t);
-  assert.match(await result, /포커스/);
+  const message = await result;
+  assert.match(message, /포커스/);
+  assert.deepEqual(clicks.takeReview(4), { goal: '소울 입력', sent: [action], message });
   assert.equal(send.mock.callCount(), 1);
   assert.equal(recapture.mock.callCount(), 1);
 });
